@@ -16,6 +16,7 @@
  * the PoC sync is given 5 and this pass uses exactly 1.
  */
 
+import { canonicalCveRowId } from '@zayron/intelligence';
 import { buildIndexNowUrls, pingIndexNow, pingWebSub } from './newsIngest';
 
 export const CISA_KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
@@ -120,7 +121,17 @@ export const KEV_UPSERT_SQL = `
     END,
     provenance_source = COALESCE(vulnerabilities.provenance_source, 'cisa-kev'),
     provenance_updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
-    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`;
+    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+  WHERE vulnerabilities.is_exploited_in_wild IS NOT 1
+     OR COALESCE(vulnerabilities.severity, '') IN ('', 'UNKNOWN', 'UNCLASSIFIED')
+     OR vulnerabilities.kev_due_date IS NOT COALESCE(excluded.kev_due_date, vulnerabilities.kev_due_date)
+     OR vulnerabilities.kev_date_added IS NOT COALESCE(excluded.kev_date_added, vulnerabilities.kev_date_added)
+     OR vulnerabilities.known_ransomware_campaign_use IS NOT COALESCE(excluded.known_ransomware_campaign_use, vulnerabilities.known_ransomware_campaign_use)
+     OR (NULLIF(vulnerabilities.affected_vendor, '') IS NULL AND excluded.affected_vendor IS NOT NULL)
+     OR (NULLIF(vulnerabilities.affected_product, '') IS NULL AND excluded.affected_product IS NOT NULL)
+     OR (NULLIF(vulnerabilities.description, '') IS NULL AND excluded.description IS NOT NULL)
+     OR COALESCE(vulnerabilities.provenance_state, '') IN ('', 'UNVERIFIED')
+     OR vulnerabilities.provenance_source IS NULL`;
 
 export interface CisaKevSummary {
   status: 'OK' | 'SKIPPED' | 'SLOT_ONLY';
@@ -128,6 +139,7 @@ export interface CisaKevSummary {
   catalog_version: string | null;
   entries_read: number;
   entries_written: number;
+  acknowledged_unmodified: number;
   subrequestsUsed: number;
   subrequestLimit: number;
   errors: string[];
@@ -157,6 +169,7 @@ export async function runCisaKevBackfill(
     catalog_version: null,
     entries_read: 0,
     entries_written: 0,
+    acknowledged_unmodified: 0,
     subrequestsUsed: 0,
     subrequestLimit: CISA_KEV_SUBREQUESTS,
     errors: [],
@@ -195,7 +208,7 @@ export async function runCisaKevBackfill(
 
   const statements = entries.map((entry) =>
     env.DB.prepare(KEV_UPSERT_SQL).bind(
-      `vuln_${entry.cve.toLowerCase()}`,
+      canonicalCveRowId(entry.cve),
       entry.cve,
       entry.title,
       entry.description,
@@ -212,12 +225,22 @@ export async function runCisaKevBackfill(
     const chunk = statements.slice(index, index + 25);
     try {
       if (typeof env.DB.batch === 'function') {
-        await env.DB.batch(chunk);
-        summary.entries_written += chunk.length;
+        const results = await env.DB.batch(chunk);
+        if (Array.isArray(results) && results.length === chunk.length) {
+          for (const res of results) {
+            const changes = res?.meta && typeof res.meta.changes === 'number' ? res.meta.changes : 1;
+            if (changes > 0) summary.entries_written += 1;
+            else summary.acknowledged_unmodified += 1;
+          }
+        } else {
+          summary.entries_written += chunk.length;
+        }
       } else {
         for (const statement of chunk) {
-          await statement.run();
-          summary.entries_written += 1;
+          const res = await statement.run();
+          const changes = res?.meta && typeof res.meta.changes === 'number' ? res.meta.changes : 1;
+          if (changes > 0) summary.entries_written += 1;
+          else summary.acknowledged_unmodified += 1;
         }
       }
     } catch (error) {

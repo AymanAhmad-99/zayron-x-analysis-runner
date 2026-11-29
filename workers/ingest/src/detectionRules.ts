@@ -254,7 +254,7 @@ export async function syncDetectionRules(
   const statements = rules.map((rule) =>
     env.DB.prepare(
       `INSERT INTO detection_rules (id, source, rule_id, kind, match_key, name, path, severity, repo, url, synced_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
        ON CONFLICT(id) DO UPDATE SET
          rule_id = excluded.rule_id,
          kind = excluded.kind,
@@ -262,7 +262,7 @@ export async function syncDetectionRules(
          name = excluded.name,
          severity = excluded.severity,
          url = excluded.url,
-         synced_at = datetime('now')`,
+         synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
     ).bind(
       rule.id,
       rule.source,

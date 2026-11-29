@@ -480,7 +480,7 @@ async function writeIocRows(db: D1Database, plans: PlannedIoc[]): Promise<number
         `INSERT INTO iocs (
            id, type, normalized_value, confidence, status, seen_count, sources_json,
            family, malware_id, asn, asn_name, country, expires_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM malware WHERE slug = ?), ?, ?, ?, ?, datetime('now'), datetime('now'))
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM malware WHERE slug = ?), ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
          ON CONFLICT(type, normalized_value) DO UPDATE SET
            confidence  = excluded.confidence,
            status      = 'ACTIVE',
@@ -492,7 +492,7 @@ async function writeIocRows(db: D1Database, plans: PlannedIoc[]): Promise<number
            asn_name    = COALESCE(excluded.asn_name, iocs.asn_name),
            country     = COALESCE(excluded.country, iocs.country),
            expires_at  = excluded.expires_at,
-           updated_at  = datetime('now')`,
+           updated_at  = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
       )
       .bind(
         `ioc_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
@@ -823,7 +823,7 @@ export async function runIocIngestPass(
   let expiredMarked = 0;
   try {
     const result = await env.DB.prepare(
-      `UPDATE iocs SET status = 'EXPIRED', updated_at = datetime('now')
+      `UPDATE iocs SET status = 'EXPIRED', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          WHERE status = 'ACTIVE' AND expires_at IS NOT NULL AND expires_at <= ?`,
     )
       .bind(new Date(now).toISOString())
@@ -863,8 +863,8 @@ export async function runIocIngestPass(
         updates.push(
           env.DB.prepare(
             `UPDATE iocs SET asn = COALESCE(?, asn), asn_name = COALESCE(?, asn_name),
-                              country = COALESCE(?, country), radar_enriched_at = datetime('now'),
-                              updated_at = datetime('now')
+                              country = COALESCE(?, country), radar_enriched_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
                WHERE id = ?`,
           ).bind(asn, asnName, country, row.id),
         );
@@ -881,7 +881,7 @@ export async function runIocIngestPass(
           const pulseDate = new Date(now).toISOString().slice(0, 10);
           await env.DB.prepare(
             `INSERT INTO radar_pulses (id, pulse_date, payload_json, created_at)
-             VALUES (?, ?, ?, datetime('now'))
+             VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
              ON CONFLICT(pulse_date) DO UPDATE SET payload_json = excluded.payload_json`,
           )
             .bind(`radar_${pulseDate}`, pulseDate, JSON.stringify(payload?.result ?? payload ?? {}).slice(0, 200000))

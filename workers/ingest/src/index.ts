@@ -19,6 +19,7 @@ import {
   mapCisaKevRecord,
   validateStructuredCVERecord,
   persistedSeverity,
+  canonicalCveRowId,
 } from '@zayron/intelligence';
 import {
   dispatchVulnerabilityAnalysis as dispatchAnalysis,
@@ -206,11 +207,11 @@ async function ensureFeedSource(env: Env, sourceId: string, sourceName?: string)
   await env.DB.prepare(
     `INSERT INTO sources (
       id, display_name, source_type, language, region, trust_score, priority, status, enabled, created_at, updated_at
-    ) VALUES (?, ?, ?, 'en', 'global', 0.5, 'B', 'ENABLED', 1, datetime('now'), datetime('now'))
+    ) VALUES (?, ?, ?, 'en', 'global', 0.5, 'B', 'ENABLED', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     ON CONFLICT(id) DO UPDATE SET
       source_type = excluded.source_type,
       display_name = excluded.display_name,
-      updated_at = datetime('now')`
+      updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
   )
     .bind(sourceId, sourceName || sourceId, feedSourceType(sourceId))
     .run();
@@ -266,7 +267,7 @@ function dispatchVulnerabilityAnalysis(env: Env, cveId: string, traceId: string,
 async function recordTrace(env: Env, traceId: string, eventId: string, stage: string, status: string, attempt: number, startedAt: number, resourceId?: string, error?: unknown) {
   await env.DB.prepare(
     `INSERT INTO event_trace (trace_id,event_id,stage,status,attempt,started_at,completed_at,duration_ms,resource_id,error_code,error_message)
-     VALUES (?,?,?,?,?,datetime(? / 1000,'unixepoch'),datetime('now'),?,?,?,?)`,
+     VALUES (?,?,?,?,?,datetime(? / 1000,'unixepoch'),strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),?,?,?,?)`,
   ).bind(traceId, eventId, stage, status, attempt, startedAt, Date.now() - startedAt, resourceId || null,
     error ? 'STAGE_ERROR' : null, error ? String(error).slice(0, 500) : null).run();
 }
@@ -282,7 +283,7 @@ async function persistEvidence(env: Env, input: {
   await env.DB.prepare(
     `INSERT OR IGNORE INTO evidence (
       id, event_id, source_id, source_message_id, type, url, weight, snippet, reviewer_state, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UNREVIEWED', datetime('now'), datetime('now'))`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UNREVIEWED', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
   ).bind(input.id, input.eventId, input.sourceId, input.sourceMessageId, input.type, input.url || null, input.weight, input.snippet || null).run();
   const row = await env.DB.prepare(
     `SELECT id FROM evidence
@@ -793,7 +794,7 @@ const ingestHandlers = {
           await env.DB.prepare(
             `INSERT INTO sources (
               id, display_name, url, source_type, language, region, trust_score, priority, status, enabled, created_at, updated_at
-            ) VALUES (?, ?, ?, 'telegram', 'en', 'global', 0.85, 'B', 'ENABLED', 1, datetime('now'), datetime('now'))
+            ) VALUES (?, ?, ?, 'telegram', 'en', 'global', 0.85, 'B', 'ENABLED', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             ON CONFLICT(id) DO NOTHING`
           )
             .bind(payload.sourceId, defaultName, defaultUrl)
@@ -830,7 +831,7 @@ const ingestHandlers = {
             `INSERT INTO source_messages (
               id, source_id, external_message_id, content_hash, raw_content,
               original_language, status, published_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'QUARANTINED', ?, datetime('now'), datetime('now'))`
+            ) VALUES (?, ?, ?, ?, ?, ?, 'QUARANTINED', ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
           )
             .bind(
               messageId,
@@ -910,12 +911,12 @@ CRITICAL RULES:
             id, source_id, external_message_id, content_hash, raw_content,
             normalized_content, original_language, parsed_entities, status,
             published_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
           ON CONFLICT(source_id, external_message_id) DO UPDATE SET
             normalized_content = excluded.normalized_content,
             parsed_entities = excluded.parsed_entities,
             status = excluded.status,
-            updated_at = datetime('now')`
+            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
         )
           .bind(
             messageId,
@@ -990,8 +991,8 @@ CRITICAL RULES:
                confidence = ?,
                status = ?,
                severity = ?,
-               last_updated_at = datetime('now'),
-               updated_at = datetime('now')
+               last_updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+               updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
              WHERE id = ?`
           )
             .bind(
@@ -1018,7 +1019,7 @@ CRITICAL RULES:
             await env.DB.prepare(
               `UPDATE articles SET
                  confidence = ?,
-                 updated_at = datetime('now')
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
                WHERE id = ?`
             )
               .bind(corroboration.newConfidenceScore, existingArticle.id)
@@ -1042,11 +1043,11 @@ CRITICAL RULES:
             `INSERT INTO intelligence_events (
               id, type, title, summary, severity, confidence, status, content_hash,
               first_seen_at, last_updated_at, entities_json, mitre_matrix, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             ON CONFLICT(id) DO UPDATE SET
               summary = excluded.summary,
               entities_json = excluded.entities_json,
-              updated_at = datetime('now')`
+              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
           )
             .bind(
               eventId,
@@ -1073,7 +1074,7 @@ CRITICAL RULES:
         }
 
         if (payload.eventId && env.RESEARCH_WORKFLOW) {
-          await env.DB.prepare("UPDATE canary_events SET status = 'EVIDENCE_READY', updated_at = datetime('now') WHERE event_id = ?").bind(eventId).run();
+          await env.DB.prepare("UPDATE canary_events SET status = 'EVIDENCE_READY', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE event_id = ?").bind(eventId).run();
           try {
             await env.RESEARCH_WORKFLOW.create({ id: eventId, params: { eventId, traceId: String(payload.metadata?.trace_id || `trace_${crypto.randomUUID().slice(0, 12)}`), query: `${result.entities.cves[0] || 'NVD vulnerability'} ${finalTitle}`, sourceId: payload.sourceId, evidenceIds: [evidenceId] } });
           } catch (workflowError) {
@@ -1094,7 +1095,7 @@ CRITICAL RULES:
 
         for (const cve of targetCves) {
           const resolvedCve = resolveVulnerability(cve) || cve;
-          const cveDbId = `vuln_${resolvedCve.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+          const cveDbId = canonicalCveRowId(resolvedCve);
           // Exploitation EVIDENCE, not severity. `severity === 'critical'` used
           // to set this flag for any critical advisory; see exploitationEvidence.ts.
           const exploitation = assessExploitationEvidence({
@@ -1106,7 +1107,7 @@ CRITICAL RULES:
           await env.DB.prepare(
             `INSERT INTO vulnerabilities (
               id, cve_id, title, description, severity, is_exploited_in_wild, published_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             ON CONFLICT(cve_id) DO UPDATE SET
               -- Gate 3A.3 — a verified row is owned by its authority: unverified
               -- prose can neither raise its exploitation flag nor replace its facts.
@@ -1124,7 +1125,7 @@ CRITICAL RULES:
                   AND excluded.description LIKE 'CRITICAL ADVISORY%'
                 THEN vulnerabilities.description
                 ELSE excluded.description END,
-              updated_at = datetime('now')`
+              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
           )
             .bind(
               cveDbId,
@@ -1133,9 +1134,9 @@ CRITICAL RULES:
               finalSummary,
               persistedSeverity({ severity: result.severity, is_exploited_in_wild: exploitation.flag }),
               exploitation.flag,
+              payload.publishedAt || new Date().toISOString(),
               exploitation.signal,
-              exploitation.signal,
-              payload.publishedAt || new Date().toISOString()
+              exploitation.signal
             )
             .run();
         }
@@ -1167,7 +1168,7 @@ CRITICAL RULES:
           const iocId = `ioc_${crypto.randomUUID().slice(0, 12)}`;
           await env.DB.prepare(
             `INSERT INTO iocs (id, type, normalized_value, event_id, confidence, created_at, updated_at)
-             VALUES (?, 'ipv4', ?, ?, ?, datetime('now'), datetime('now'))`
+             VALUES (?, 'ipv4', ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
           )
             .bind(iocId, ip, eventId, result.confidenceScore)
             .run();
@@ -1178,7 +1179,7 @@ CRITICAL RULES:
           const iocId = `ioc_${crypto.randomUUID().slice(0, 12)}`;
           await env.DB.prepare(
             `INSERT INTO iocs (id, type, normalized_value, event_id, confidence, created_at, updated_at)
-             VALUES (?, 'sha256', ?, ?, ?, datetime('now'), datetime('now'))`
+             VALUES (?, 'sha256', ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
           )
             .bind(iocId, sha, eventId, result.confidenceScore)
             .run();
@@ -1196,8 +1197,8 @@ CRITICAL RULES:
 
           await env.DB.prepare(
             `INSERT INTO actors (id, name, slug, aliases, country, motivation, description, first_seen, last_active, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), datetime('now'))
-             ON CONFLICT(slug) DO UPDATE SET last_active = datetime('now'), updated_at = datetime('now')`
+             VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+             ON CONFLICT(slug) DO UPDATE SET last_active = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
           )
             .bind(actorId, actorName, actorSlug, aliases, country, motivation, `Identified threat actor: ${actorName}`)
             .run();
@@ -1213,8 +1214,8 @@ CRITICAL RULES:
 
           await env.DB.prepare(
             `INSERT INTO malware (id, name, slug, family, description, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-             ON CONFLICT(slug) DO UPDATE SET updated_at = datetime('now')`
+             VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+             ON CONFLICT(slug) DO UPDATE SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
           )
             .bind(mwId, mwName, mwSlug, family, `Identified malware payload: ${mwName}`)
             .run();
@@ -1237,7 +1238,7 @@ CRITICAL RULES:
           await env.DB.prepare(
             `INSERT INTO relations (
               id, source_entity_type, source_entity_id, target_entity_type, target_entity_id, relation_type, confidence, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
           )
             .bind(
               rel.id,
@@ -1258,7 +1259,7 @@ CRITICAL RULES:
           await env.DB.prepare(
             `INSERT INTO ttp_mappings (
               id, mitre_ttp_id, technique_name, tactic, event_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+            ) VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
           )
             .bind(mappingId, ttpMeta.id, ttpMeta.name, ttpMeta.tactic, eventId)
             .run();
@@ -1278,8 +1279,8 @@ CRITICAL RULES:
           await env.DB.prepare(
             `INSERT INTO campaigns (
               id, name, slug, actor_id, target_sectors, target_regions, description, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-            ON CONFLICT(slug) DO UPDATE SET updated_at = datetime('now')`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ON CONFLICT(slug) DO UPDATE SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
           )
             .bind(
               campaignCandidate.id,
@@ -1296,7 +1297,7 @@ CRITICAL RULES:
             await env.DB.prepare(
               `INSERT INTO relations (
                 id, source_entity_type, source_entity_id, target_entity_type, target_entity_id, relation_type, confidence, created_at, updated_at
-              ) VALUES (?, 'actor', ?, 'campaign', ?, 'ACTOR_CONDUCTS_CAMPAIGN', 0.9, datetime('now'), datetime('now'))`
+              ) VALUES (?, 'actor', ?, 'campaign', ?, 'ACTOR_CONDUCTS_CAMPAIGN', 0.9, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
             )
               .bind(`rel_${crypto.randomUUID().slice(0, 12)}`, campaignCandidate.actorId, campaignCandidate.id)
               .run();
@@ -1379,7 +1380,7 @@ CRITICAL RULES:
                 // Track AI run for budget guard
                 await env.DB.prepare(
                   `INSERT INTO ai_runs (id, workflow, model_id, duration_ms, status, created_at)
-                   VALUES (?, 'deep_article_generation', '@cf/meta/llama-3.1-8b-instruct', ?, 'SUCCEEDED', datetime('now'))`
+                   VALUES (?, 'deep_article_generation', '@cf/meta/llama-3.1-8b-instruct', ?, 'SUCCEEDED', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
                 )
                   .bind(`airun_${crypto.randomUUID().slice(0, 12)}`, duration)
                   .run();
@@ -1461,7 +1462,7 @@ CRITICAL RULES:
               id, title, slug, dek, content, excerpt, author, category, tags,
               severity, confidence, ai_summary, is_published, is_featured, is_breaking,
               canonical_intel_event_id, published_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'ZAYRON-X Intelligence Crew', ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, datetime('now'), datetime('now'))`
+            ) VALUES (?, ?, ?, ?, ?, ?, 'ZAYRON-X Intelligence Crew', ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
           )
             .bind(
               articleId,
@@ -1484,7 +1485,7 @@ CRITICAL RULES:
 
           // ── Update Intelligence Event Status for Downstream Publication Gate ──
           await env.DB.prepare(
-            `UPDATE intelligence_events SET status = 'QUARANTINED', quarantine_reason = 'INGEST_TRUST_GATE_NOT_PROVEN', updated_at = datetime('now') WHERE id = ?`
+            `UPDATE intelligence_events SET status = 'QUARANTINED', quarantine_reason = 'INGEST_TRUST_GATE_NOT_PROVEN', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
           )
             .bind(eventId)
             .run();
@@ -1518,7 +1519,7 @@ CRITICAL RULES:
 
         // ── 17. Update Source last_seen_at timestamp ───────────────────────────
         await env.DB.prepare(
-          `UPDATE sources SET last_seen_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+          `UPDATE sources SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`
         )
           .bind(payload.sourceId)
           .run();
@@ -1571,7 +1572,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
         `INSERT INTO intelligence_events (
           id, type, title, summary, severity, confidence, status, content_hash,
           first_seen_at, last_updated_at, entities_json, mitre_matrix, created_at, updated_at
-        ) VALUES (?, 'vulnerability_exploitation', ?, ?, 'CRITICAL', 0.9, 'VERIFIED', ?, ?, ?, ?, '[]', datetime('now'), datetime('now'))
+        ) VALUES (?, 'vulnerability_exploitation', ?, ?, 'CRITICAL', 0.9, 'VERIFIED', ?, ?, ?, ?, '[]', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
         ON CONFLICT(id) DO NOTHING`
       ).bind(
         eventId, title, summary, sourceMessage.content_hash,
@@ -1600,7 +1601,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
       await this.env.DB.prepare(
         `INSERT OR IGNORE INTO evidence (
           id, event_id, source_id, source_message_id, type, snippet, reviewer_state, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'cisa_kev', ?, 'UNREVIEWED', datetime('now'), datetime('now'))`
+        ) VALUES (?, ?, ?, ?, 'cisa_kev', ?, 'UNREVIEWED', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
       ).bind(evidenceId, event.id, sourceMessage.source_id, sourceMessageId, (event.summary || '').slice(0, 250)).run();
       evidence = { id: evidenceId };
     }
@@ -1632,7 +1633,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
 
       for (const cve of cves) {
         const resolvedCve = resolveVulnerability(cve) || cve;
-        const cveDbId = `vuln_${resolvedCve.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+        const cveDbId = canonicalCveRowId(resolvedCve);
         // A replayed canonical event carries an exploitation NARRATIVE, not
         // exploitation EVIDENCE, so this path may never raise the flag: it derives
         // the same assessment contract as every other write and PRESERVES an
@@ -1641,8 +1642,8 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
         const replayExploitation = assessExploitationEvidence({ sourceId: sourceMessage.source_id });
         await this.env.DB.prepare(
           `INSERT INTO vulnerabilities (id, cve_id, title, description, severity, is_exploited_in_wild, published_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-           ON CONFLICT(cve_id) DO UPDATE SET is_exploited_in_wild = CASE WHEN ? = -1 THEN vulnerabilities.is_exploited_in_wild ELSE ? END, updated_at = datetime('now')`
+           VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+           ON CONFLICT(cve_id) DO UPDATE SET is_exploited_in_wild = CASE WHEN ? = -1 THEN vulnerabilities.is_exploited_in_wild ELSE ? END, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
         ).bind(cveDbId, resolvedCve, `${resolvedCve} Security Advisory`, event.summary, persistedSeverity({ severity: event.severity, is_exploited_in_wild: replayExploitation.flag }), replayExploitation.flag, sourceMessage.published_at || new Date().toISOString(), replayExploitation.signal, replayExploitation.signal).run();
       }
 
@@ -1655,7 +1656,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
         if (existing) continue;
         await this.env.DB.prepare(
           `INSERT INTO relations (id, source_entity_type, source_entity_id, target_entity_type, target_entity_id, relation_type, confidence, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+           VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`
         ).bind(rel.id, rel.source_entity_type, rel.source_entity_id, rel.target_entity_type, rel.target_entity_id, rel.relation_type, rel.confidence).run();
         persisted += 1;
       }
@@ -1759,7 +1760,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
           publishedAt: retrievedAt, receivedAt: retrievedAt,
           metadata: { authoritative: true, source: input.source, raw_record_hash: contentHash, trace_id: traceId },
         });
-        await this.env.DB.prepare("UPDATE canary_events SET status = 'QUEUED', updated_at = datetime('now') WHERE event_id = ?")
+        await this.env.DB.prepare("UPDATE canary_events SET status = 'QUEUED', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE event_id = ?")
           .bind(existing.event_id).run();
         return { event_id: existing.event_id, status: 'QUEUED_RETRY' };
       }
@@ -1771,14 +1772,14 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
     const retrievedAt = new Date().toISOString();
     await this.env.DB.prepare(
       `INSERT INTO canary_events (event_id, source_id, event_type, source_url, published_at, retrieved_at, ingested_at, content_hash, dedup_key, status, created_at, updated_at)
-       VALUES (?, 'nvd-api', 'vulnerability', ?, ?, ?, datetime('now'), ?, ?, 'RECEIVED', datetime('now'), datetime('now'))`,
+       VALUES (?, 'nvd-api', 'vulnerability', ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, 'RECEIVED', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`,
     ).bind(eventId, sourceUrl, retrievedAt, retrievedAt, contentHash, dedupKey).run();
     await enqueueExternalSignal(this.env, {
       eventId, sourceId: 'nvd-api', sourceName: 'NIST National Vulnerability Database',
       externalMessageId, contentHash, rawText, sourceUrl, publishedAt: retrievedAt,
       receivedAt: retrievedAt, metadata: { authoritative: true, source: input.source, raw_record_hash: contentHash, trace_id: traceId },
     });
-    await this.env.DB.prepare("UPDATE canary_events SET status = 'QUEUED', updated_at = datetime('now') WHERE event_id = ?").bind(eventId).run();
+    await this.env.DB.prepare("UPDATE canary_events SET status = 'QUEUED', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE event_id = ?").bind(eventId).run();
     return { event_id: eventId, status: 'QUEUED' };
   }
 
@@ -1856,8 +1857,9 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
     // to Telegram: it writes `cve_pocs` rows and nothing else.
     if (isCisaKevSync) {
       const kev = await runCisaKevBackfill(this.env as any, { force: true });
+      const ok = kev.errors.length === 0 && (kev.entries_written > 0 || (kev.acknowledged_unmodified ?? 0) > 0);
       return new Response(JSON.stringify(kev), {
-        status: kev.entries_written > 0 ? 200 : 409,
+        status: ok ? 200 : 409,
         headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
       });
     }

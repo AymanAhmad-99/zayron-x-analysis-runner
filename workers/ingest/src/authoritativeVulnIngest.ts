@@ -19,6 +19,8 @@
  * A source that is unavailable leaves its columns untouched instead of writing a
  * sentinel.
  */
+import { canonicalCveRowId } from '@zayron/intelligence';
+
 export interface EnvLike {
   DB: any;
   NVD_API_KEY?: string;
@@ -110,10 +112,14 @@ export function severityFromCvss(score: number | null | undefined): NvdCveRecord
 }
 
 function firstCvss(metrics: any): { score: number | null; vector: string | null; provider: string | null; type: string | null } {
-  for (const key of ['cvssMetricV31', 'cvssMetricV30', 'cvssMetricV40', 'cvssMetricV2']) {
+  for (const key of ['cvssMetricV40', 'cvssMetricV31', 'cvssMetricV30', 'cvssMetricV2']) {
     const list = metrics?.[key];
     if (!Array.isArray(list) || list.length === 0) continue;
-    for (const entry of list) {
+    const ordered = [
+      ...list.filter((entry: any) => String(entry?.type || '').toLowerCase() === 'primary'),
+      ...list.filter((entry: any) => String(entry?.type || '').toLowerCase() !== 'primary'),
+    ];
+    for (const entry of ordered) {
       const data = entry?.cvssData;
       const score = Number(data?.baseScore);
       if (Number.isFinite(score)) {
@@ -192,8 +198,7 @@ export function extractAffectedFallback(cve: any): {
       const versionType = String(version?.versionType || '').toLowerCase();
       const isAffected = status === '' || status === 'affected';
       if (versionType === 'git' && lessThan) {
-        // A commit boundary is the fix commit itself.
-        references.push({ url: `https://salsa.debian.org/debbugs-team/debbugs/-/commit/${lessThan}`, source, tags: ['Patch'] });
+        // A commit boundary is a git range; real Patch references come from CNA/NVD references, not guessed Debian URLs.
         affected.add(`< commit ${lessThan.slice(0, 12)}`);
         continue;
       }
@@ -242,6 +247,7 @@ export function extractNvdCves(payload: any): NvdCveRecord[] {
     for (const config of Array.isArray(cve?.configurations) ? cve.configurations : []) {
       for (const node of Array.isArray(config?.nodes) ? config.nodes : []) {
         for (const match of Array.isArray(node?.cpeMatch) ? node.cpeMatch : []) {
+          if (match?.vulnerable === false) continue;
           const parsed = parseCpe(match?.criteria);
           if (!vendor && parsed.vendor) vendor = parsed.vendor;
           if (!product && parsed.product) product = parsed.product;
@@ -395,9 +401,9 @@ INSERT INTO vulnerabilities (
   in_the_wild_exploitation, modified_at, last_checked_at, created_at, updated_at
 ) VALUES (
   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-  'AUTHORITATIVE_VERIFIED', 'nvd+kev+epss', datetime('now'), ?,
+  'AUTHORITATIVE_VERIFIED', 'nvd+kev+epss', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?,
   ?, ?, ?,
-  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
+  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 )
 ON CONFLICT(cve_id) DO UPDATE SET
   title = excluded.title,
@@ -417,17 +423,20 @@ ON CONFLICT(cve_id) DO UPDATE SET
     THEN excluded.epss_score - vulnerabilities.epss_score ELSE vulnerabilities.epss_delta END,
   epss_score = COALESCE(excluded.epss_score, vulnerabilities.epss_score),
   epss_percentile = COALESCE(excluded.epss_percentile, vulnerabilities.epss_percentile),
-  is_exploited_in_wild = excluded.is_exploited_in_wild,
+  -- Monotonic KEV preservation: a transient CISA catalog failure must never clear known KEV status.
+  is_exploited_in_wild = CASE
+    WHEN excluded.is_exploited_in_wild = 1 THEN 1
+    ELSE COALESCE(vulnerabilities.is_exploited_in_wild, 0) END,
   affected_vendor = COALESCE(excluded.affected_vendor, vulnerabilities.affected_vendor),
   affected_product = COALESCE(excluded.affected_product, vulnerabilities.affected_product),
   patch_url = COALESCE(excluded.patch_url, vulnerabilities.patch_url),
-  published_at = COALESCE(excluded.published_at, vulnerabilities.published_at),
+  published_at = COALESCE(vulnerabilities.published_at, excluded.published_at),
   provenance_state = 'AUTHORITATIVE_VERIFIED',
   provenance_source = 'nvd+kev+epss',
-  provenance_updated_at = datetime('now'),
+  provenance_updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
   affected_versions_json = excluded.affected_versions_json,
   fixed_versions_json = excluded.fixed_versions_json,
-  kev_due_date = excluded.kev_due_date,
+  kev_due_date = COALESCE(excluded.kev_due_date, vulnerabilities.kev_due_date),
   -- Phase 5A enrichment columns. A source that publishes nothing must never
   -- erase what another authority established: every write is COALESCE + "never
   -- drop a richer array" rather than a plain overwrite.
@@ -440,10 +449,38 @@ ON CONFLICT(cve_id) DO UPDATE SET
   public_poc_status = CASE WHEN vulnerabilities.public_poc_status = 'OBSERVED' THEN 'OBSERVED' ELSE COALESCE(excluded.public_poc_status, vulnerabilities.public_poc_status) END,
   poc_validation = CASE WHEN vulnerabilities.poc_validation = 'VALIDATED' THEN 'VALIDATED' ELSE COALESCE(excluded.poc_validation, vulnerabilities.poc_validation) END,
   poc_references_json = CASE WHEN COALESCE(excluded.poc_references_json, '[]') IN ('[]', '') THEN vulnerabilities.poc_references_json ELSE excluded.poc_references_json END,
-  in_the_wild_exploitation = CASE WHEN excluded.is_exploited_in_wild = 1 THEN 'CONFIRMED' ELSE COALESCE(vulnerabilities.in_the_wild_exploitation, 'UNKNOWN') END,
+  in_the_wild_exploitation = CASE
+    WHEN excluded.is_exploited_in_wild = 1 OR COALESCE(vulnerabilities.is_exploited_in_wild, 0) = 1 THEN 'CONFIRMED'
+    ELSE COALESCE(vulnerabilities.in_the_wild_exploitation, 'UNKNOWN') END,
   modified_at = COALESCE(excluded.modified_at, vulnerabilities.modified_at),
-  last_checked_at = datetime('now'),
-  updated_at = datetime('now')
+  last_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+WHERE vulnerabilities.title IS NOT excluded.title
+   OR (excluded.description <> '' AND vulnerabilities.description IS NOT excluded.description)
+   OR vulnerabilities.severity IS NOT excluded.severity
+   OR (excluded.cvss_score IS NOT NULL AND vulnerabilities.cvss_score IS NOT excluded.cvss_score)
+   OR (excluded.cvss_vector IS NOT NULL AND vulnerabilities.cvss_vector IS NOT excluded.cvss_vector)
+   OR (excluded.epss_score IS NOT NULL AND vulnerabilities.epss_score IS NOT excluded.epss_score)
+   OR (excluded.epss_percentile IS NOT NULL AND vulnerabilities.epss_percentile IS NOT excluded.epss_percentile)
+   OR (excluded.is_exploited_in_wild = 1 AND vulnerabilities.is_exploited_in_wild IS NOT 1)
+   OR (excluded.affected_vendor IS NOT NULL AND vulnerabilities.affected_vendor IS NOT excluded.affected_vendor)
+   OR (excluded.affected_product IS NOT NULL AND vulnerabilities.affected_product IS NOT excluded.affected_product)
+   OR (excluded.patch_url IS NOT NULL AND vulnerabilities.patch_url IS NOT excluded.patch_url)
+   OR (vulnerabilities.published_at IS NULL AND excluded.published_at IS NOT NULL)
+   OR vulnerabilities.provenance_state IS NOT 'AUTHORITATIVE_VERIFIED'
+   OR vulnerabilities.provenance_source IS NOT 'nvd+kev+epss'
+   OR vulnerabilities.affected_versions_json IS NOT excluded.affected_versions_json
+   OR vulnerabilities.fixed_versions_json IS NOT excluded.fixed_versions_json
+   OR (excluded.kev_due_date IS NOT NULL AND vulnerabilities.kev_due_date IS NOT excluded.kev_due_date)
+   OR (excluded.vuln_status IS NOT NULL AND vulnerabilities.vuln_status IS NOT excluded.vuln_status)
+   OR (COALESCE(excluded.cwe_ids_json, '[]') NOT IN ('[]', '') AND vulnerabilities.cwe_ids_json IS NOT excluded.cwe_ids_json)
+   OR (COALESCE(excluded.references_json, '[]') NOT IN ('[]', '') AND vulnerabilities.references_json IS NOT excluded.references_json)
+   OR (excluded.cvss_source_provider IS NOT NULL AND vulnerabilities.cvss_source_provider IS NOT excluded.cvss_source_provider)
+   OR (excluded.cvss_source_type IS NOT NULL AND vulnerabilities.cvss_source_type IS NOT excluded.cvss_source_type)
+   OR (excluded.ssvc_json IS NOT NULL AND vulnerabilities.ssvc_json IS NOT excluded.ssvc_json)
+   OR (excluded.public_poc_status = 'OBSERVED' AND vulnerabilities.public_poc_status IS NOT 'OBSERVED')
+   OR (COALESCE(excluded.poc_references_json, '[]') NOT IN ('[]', '') AND vulnerabilities.poc_references_json IS NOT excluded.poc_references_json)
+   OR (excluded.modified_at IS NOT NULL AND vulnerabilities.modified_at IS NOT excluded.modified_at)
 `;
 
 /**
@@ -495,7 +532,7 @@ export async function runAuthoritativeVulnIngest(
   // The authority is registered as a source even on a fresh database.
   await env.DB.prepare(
     `INSERT INTO sources (id, display_name, source_type, language, region, trust_score, priority, status, enabled, created_at, updated_at)
-     VALUES ('first-epss', 'FIRST Exploit Prediction Scoring System', 'api', 'en', 'global', 0.9, 'A', 'ENABLED', 1, datetime('now'), datetime('now'))
+     VALUES ('first-epss', 'FIRST Exploit Prediction Scoring System', 'api', 'en', 'global', 0.9, 'A', 'ENABLED', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
      ON CONFLICT(id) DO NOTHING`,
   ).run().catch(() => undefined);
 
@@ -504,9 +541,9 @@ export async function runAuthoritativeVulnIngest(
     const epssEntry = epss.get(record.cve_id) || null;
     if (kevEntry) summary.kev_matched += 1;
     if (epssEntry) summary.epss_matched += 1;
-    const id = `vuln_${record.cve_id.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    const id = canonicalCveRowId(record.cve_id);
     try {
-      await env.DB.prepare(UPSERT_SQL).bind(
+      const res = await env.DB.prepare(UPSERT_SQL).bind(
         id,
         record.cve_id,
         `${record.cve_id} Security Advisory`,
@@ -537,8 +574,13 @@ export async function runAuthoritativeVulnIngest(
         kevEntry ? 'CONFIRMED' : 'UNKNOWN',
         record.modified_at,
       ).run();
-      summary.persisted += 1;
-      summary.cves.push(record.cve_id);
+      const changes = res?.meta && typeof res.meta.changes === 'number' ? res.meta.changes : 1;
+      if (changes > 0) {
+        summary.persisted += 1;
+        summary.cves.push(record.cve_id);
+      } else {
+        summary.acknowledged_unmodified += 1;
+      }
     } catch (error) {
       summary.errors.push(`PERSIST_FAILED:${record.cve_id}:${String((error as Error)?.message || error).slice(0, 160)}`);
     }

@@ -170,6 +170,9 @@ const SUITES = [
   // PHASE 15 — Bluesky social icon, executive SOC daily briefing and the
   // deterministic severity/category fallback that removes `Unclassified`.
   'tests/unit/phase15_social_newsletter_classification.test.tsx',
+  // PHASE 16A — Vulnerability ingest timestamp/diff-check contracts, canonical row
+  // IDs, parser/KEV/CTI integrity, fail-closed auth/quarantine, and env isolation.
+  'tests/unit/phase16a_data_integrity_isolation.test.ts',
 ];
 // Explicitly NOT in the gate (network/live-endpoint class, Phase 12.26 baseline):
 // corpus_pipeline_integrity, corpus_scale_test, deployment_guard,

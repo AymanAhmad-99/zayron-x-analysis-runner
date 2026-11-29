@@ -116,8 +116,8 @@ export async function runRadarBackfill(
       updates.push(
         env.DB.prepare(
           `UPDATE iocs SET asn = COALESCE(?, asn), asn_name = COALESCE(?, asn_name),
-                            country = COALESCE(?, country), radar_enriched_at = datetime('now'),
-                            updated_at = datetime('now')
+                            country = COALESCE(?, country), radar_enriched_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
              WHERE id = ?`,
         ).bind(asn, asnName, country, row.id),
       );

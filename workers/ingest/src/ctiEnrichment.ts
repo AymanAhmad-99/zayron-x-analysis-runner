@@ -108,9 +108,8 @@ export function parseCveOrgRecord(cveId: string, payload: any): ParsedEnrichment
       const start = str(version?.version);
       const versionType = String(version?.versionType || '').toLowerCase();
       if (versionType === 'git' && lessThan) {
-        // The CNA names the fix commit; that is a reference, not a release.
+        // The CNA names the fix commit; record the commit range without inventing a URL.
         affected.add(`< commit ${lessThan.slice(0, 12)}`);
-        references.push({ url: `https://salsa.debian.org/debbugs-team/debbugs/-/commit/${lessThan}`, source: cnaProvider, tags: ['Patch'] });
         continue;
       }
       if (!isAffected) continue;
@@ -290,6 +289,18 @@ export function mergeEnrichment(patches: EnrichmentPatch[]): EnrichmentPatch {
         out[key] = [...new Set([...existing, ...(value as string[])])].sort() as any;
         continue;
       }
+      // Preserve higher-precedence scalar metadata from earlier authoritative patches
+      // (e.g., CNA vendor/product must not be overwritten by OSV package.ecosystem).
+      if (
+        (key === 'affected_vendor' ||
+          key === 'affected_product' ||
+          key === 'cvss_source_provider' ||
+          key === 'cvss_source_type' ||
+          key === 'modified_at') &&
+        (out as any)[key]
+      ) {
+        continue;
+      }
       (out as any)[key] = value;
     }
   }
@@ -330,8 +341,8 @@ export interface CtiEnrichmentSummary {
 
 const ENRICHMENT_UPDATE_SQL = `
 UPDATE vulnerabilities SET
-  affected_vendor = COALESCE(?, affected_vendor),
-  affected_product = COALESCE(?, affected_product),
+  affected_vendor = COALESCE(NULLIF(vulnerabilities.affected_vendor, ''), ?),
+  affected_product = COALESCE(NULLIF(vulnerabilities.affected_product, ''), ?),
   affected_versions_json = CASE WHEN ? IN ('', '[]') THEN affected_versions_json ELSE ? END,
   fixed_versions_json = CASE WHEN ? IN ('', '[]') THEN fixed_versions_json ELSE ? END,
   cwe_ids_json = CASE WHEN ? IN ('', '[]') THEN cwe_ids_json ELSE ? END,
@@ -340,14 +351,13 @@ UPDATE vulnerabilities SET
   cvss_source_type = COALESCE(?, cvss_source_type),
   ssvc_json = COALESCE(?, ssvc_json),
   public_poc_status = CASE WHEN public_poc_status = 'OBSERVED' THEN 'OBSERVED' ELSE COALESCE(?, 'NOT_OBSERVED') END,
-  -- No authoritative validation record exists for any PoC, so this can only ever
-  -- be NOT_VALIDATED. The column exists so a future validation source can raise it.
-  poc_validation = 'NOT_VALIDATED',
+  -- Preserve VALIDATED if an authoritative validation record exists; otherwise default to NOT_VALIDATED.
+  poc_validation = CASE WHEN vulnerabilities.poc_validation = 'VALIDATED' THEN 'VALIDATED' ELSE COALESCE(vulnerabilities.poc_validation, 'NOT_VALIDATED') END,
   poc_references_json = CASE WHEN ? IN ('', '[]') THEN poc_references_json ELSE ? END,
   in_the_wild_exploitation = CASE WHEN COALESCE(is_exploited_in_wild, 0) = 1 THEN 'CONFIRMED' ELSE COALESCE(in_the_wild_exploitation, 'UNKNOWN') END,
   modified_at = COALESCE(?, modified_at),
-  last_checked_at = datetime('now'),
-  updated_at = datetime('now')
+  last_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 WHERE cve_id = ?
 `;
 
@@ -355,7 +365,7 @@ const SOURCE_RECORD_SQL = `
 INSERT INTO vulnerability_source_records (
   source_id, source_record_id, source_url, raw_payload, content_hash, fetched_at,
   parser_version, ingestion_status
-) VALUES (?, ?, ?, ?, ?, datetime('now'), ?, 'INGESTED')
+) VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, 'INGESTED')
 ON CONFLICT(source_id, source_record_id) DO UPDATE SET
   source_url = excluded.source_url,
   raw_payload = excluded.raw_payload,

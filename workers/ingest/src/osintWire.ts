@@ -841,7 +841,7 @@ export async function runOsintWirePass(
           await env.DB.prepare(
             `INSERT INTO osint_clusters
                (id, cluster_key, headline, regions_json, source_count, linked_cves_json, convergence_score, trust_tier, first_seen_at, last_seen_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
              ON CONFLICT(cluster_key) DO UPDATE SET
                headline = CASE WHEN excluded.source_count > osint_clusters.source_count THEN excluded.headline ELSE osint_clusters.headline END,
                regions_json = excluded.regions_json,
@@ -849,7 +849,7 @@ export async function runOsintWirePass(
                linked_cves_json = excluded.linked_cves_json,
                convergence_score = excluded.convergence_score,
                trust_tier = excluded.trust_tier,
-               last_seen_at = datetime('now')`,
+               last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
           )
             .bind(
               clusterId,
@@ -877,7 +877,7 @@ export async function runOsintWirePass(
            (id, source_id, external_id, content_fingerprint, original_lang, region, original_excerpt,
             translated_title, translated_summary, trust_tier, signal_score, extracted_cves, extracted_iocs,
             extracted_actors, cluster_id, source_url, published_at, ingested_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`,
       ).bind(
         id,
         source.id,
@@ -924,7 +924,7 @@ export async function runOsintWirePass(
     try {
       await env.DB.prepare(
         `UPDATE osint_sources
-            SET poll_interval_mins = ?, last_cursor = ?, last_polled_at = datetime('now')
+            SET poll_interval_mins = ?, last_cursor = ?, last_polled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
           WHERE id = ?`,
       ).bind(interval, cursor, source.id).run();
     } catch (error) {
@@ -1068,7 +1068,7 @@ export async function ingestWebhookSignals(
            (id, source_id, external_id, content_fingerprint, original_lang, region, original_excerpt,
             translated_title, translated_summary, trust_tier, signal_score, extracted_cves, extracted_iocs,
             extracted_actors, cluster_id, source_url, published_at, ingested_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, datetime('now'))`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`,
       )
         .bind(
           `ows_${fingerprint.slice(0, 24)}`,

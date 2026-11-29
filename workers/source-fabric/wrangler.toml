@@ -65,11 +65,9 @@ SOURCE_ACTIVATION_ENABLED = "false"
 [env.staging]
 name = "zayron-x-source-fabric-staging"
 
-[[env.staging.d1_databases]]
-binding = "SOURCE_STATE"
-database_name = "zayron-x-preview-db"
-database_id = "34962f8f-abd1-4b0b-8bd7-b4eab59bd902"
-migrations_dir = "./migrations"
+# Phase 16A isolation: dedicated `zayron-x-source-fabric-staging-db` is required
+# before binding D1 in [env.staging]. Never bind `zayron-x-preview-db` (owned by
+# `workers/api` & `workers/ingest`) or production `zayron-x-db` here.
 
 [env.staging.vars]
 ENVIRONMENT = "staging"

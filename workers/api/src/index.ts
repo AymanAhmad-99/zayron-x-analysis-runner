@@ -4978,14 +4978,14 @@ const worker = {
 
         await env.DB.prepare(
           `INSERT INTO vulnerabilities (id, cve_id, title, description, severity, cvss_score, cvss_vector, is_exploited_in_wild, published_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, '${computedCvssSeverity}', ?, ?, ?, ?, datetime('now'), datetime('now'))
+           VALUES (?, ?, ?, ?, '${computedCvssSeverity}', ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
            ON CONFLICT(cve_id) DO UPDATE SET
              is_exploited_in_wild = CASE WHEN ? = -1 THEN vulnerabilities.is_exploited_in_wild ELSE ? END,
              title = excluded.title,
              description = excluded.description,
              cvss_score = COALESCE(excluded.cvss_score, vulnerabilities.cvss_score),
              cvss_vector = COALESCE(excluded.cvss_vector, vulnerabilities.cvss_vector),
-             updated_at = datetime('now')`
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
         ).bind(
           `vuln_${targetCve.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
           targetCve,
@@ -5919,7 +5919,7 @@ const worker = {
           // 4. Check vulnerabilities table if entity matches CVE identifier
           if (!event && isCve) {
             const vulnRow: any = await env.DB.prepare(
-              'SELECT * FROM vulnerabilities WHERE cve_id = ? OR id = ? LIMIT 1'
+              "SELECT * FROM vulnerabilities WHERE (cve_id = ? OR id = ?) AND COALESCE(provenance_state, '') <> 'SYNTHETIC_UNVERIFIED' LIMIT 1"
             ).bind(upperCve, cleanSlug.toLowerCase()).first();
 
             if (vulnRow) {
@@ -5932,8 +5932,8 @@ const worker = {
                 confidence: vulnRow.epss_score ? Math.min(0.99, Math.max(0.7, vulnRow.epss_score)) : 0.85,
                 status: 'VERIFIED',
                 content_hash: '',
-                first_seen_at: vulnRow.published_date || vulnRow.created_at,
-                last_updated_at: vulnRow.last_modified_date || vulnRow.updated_at || vulnRow.created_at,
+                first_seen_at: vulnRow.published_at || vulnRow.created_at,
+                last_updated_at: vulnRow.modified_at || vulnRow.updated_at || vulnRow.created_at,
                 entities_json: JSON.stringify({ cves: [vulnRow.cve_id] }),
                 mitre_matrix: '[]',
                 created_at: vulnRow.created_at,
@@ -7186,7 +7186,7 @@ Return ONLY a valid JSON object matching this schema:
           `INSERT INTO ai_runs (
             id, workflow, model_id, prompt_tokens, completion_tokens, cost_estimated_usd,
             duration_ms, status, created_at, prompt_version, error_code
-          ) VALUES (?, 'ai_analyst_assessment', ?, ?, ?, NULL, ?, ?, datetime('now'), ?, ?)`
+          ) VALUES (?, 'ai_analyst_assessment', ?, ?, ?, NULL, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?)`
         )
           .bind(runId, modelUsed, promptTokens, completionTokens, durationMs, status, promptVersion, aiErrorCode)
           .run();
@@ -7219,7 +7219,7 @@ Return ONLY a valid JSON object matching this schema:
         try {
           const [actors, vulnerabilities, malware, iocs, events, articles] = await Promise.all([
             env.DB.prepare('SELECT id, name, slug, aliases FROM actors WHERE name LIKE ? OR slug LIKE ? OR aliases LIKE ? LIMIT 10').bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
-            env.DB.prepare('SELECT id, cve_id, title, description, severity, cvss_score FROM vulnerabilities WHERE cve_id LIKE ? OR title LIKE ? OR description LIKE ? LIMIT 10').bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
+            env.DB.prepare("SELECT id, cve_id, title, description, severity, cvss_score FROM vulnerabilities WHERE COALESCE(provenance_state, '') <> 'SYNTHETIC_UNVERIFIED' AND (cve_id LIKE ? OR title LIKE ? OR description LIKE ?) LIMIT 10").bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
             env.DB.prepare('SELECT id, name, slug, family FROM malware WHERE name LIKE ? OR slug LIKE ? OR family LIKE ? LIMIT 10').bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
             env.DB.prepare('SELECT id, normalized_value, type, event_id FROM iocs WHERE normalized_value LIKE ? LIMIT 10').bind(prefixPattern).all().catch(() => ({ results: [] })),
             env.DB.prepare('SELECT id, title, summary, severity, first_seen_at FROM intelligence_events WHERE title LIKE ? OR summary LIKE ? LIMIT 10').bind(prefixPattern, containsPattern).all().catch(() => ({ results: [] })),

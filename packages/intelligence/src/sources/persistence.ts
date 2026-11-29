@@ -197,9 +197,14 @@ export function mergeCanonicalVulnerability(
   };
 }
 
+/** Canonical CVE read-model row id (`vuln_cve_yyyy_nnnn`). */
+export function canonicalCveRowId(cveId: string): string {
+  return `vuln_${String(cveId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+}
+
 /** Stable read-model id, identical to the existing canonical ingest convention. */
 export function readModelIdFor(cveId: string): string {
-  return `vuln_${cveId.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+  return canonicalCveRowId(cveId);
 }
 
 /**
@@ -238,10 +243,11 @@ export function exploitationReadModelSignal(
 /**
  * Project a canonical record into the `vulnerabilities` read model.
  *
- * `ON CONFLICT(id)` is used (the table PRIMARY KEY) rather than `cve_id`, so
- * identities without a CVE (ghsa:/package:) cannot re-insert on every retry via
- * a NULL cve_id. Fields are observed facts only — the description is an explicit
- * OBSERVED-FACTS summary citing its sources, never model interpretation.
+ * `ON CONFLICT(cve_id)` targets the UNIQUE `cve_id` column after ensuring `cve`
+ * is present above, so a row inserted under a legacy `id` format cannot fail
+ * with `UNIQUE constraint failed: vulnerabilities.cve_id`. Fields are observed
+ * facts only — the description is an explicit OBSERVED-FACTS summary citing its
+ * sources, never model interpretation.
  */
 async function projectVulnerabilityReadModel(
   db: PreviewD1Executor,
@@ -253,7 +259,7 @@ async function projectVulnerabilityReadModel(
   // workspace vulnerability view serves. Advisories with no CVE stay in the
   // canonical store and are never projected under a fabricated CVE id.
   if (!cve) return;
-  const id = readModelIdFor(cve);
+  const id = canonicalCveRowId(cve);
   const severity = (item.severity || (item.cvss?.score !== undefined
     ? item.cvss.score >= 9 ? 'CRITICAL' : item.cvss.score >= 7 ? 'HIGH' : item.cvss.score >= 4 ? 'MEDIUM' : 'LOW'
     : undefined) || 'PENDING_CVSS').toUpperCase();
@@ -272,8 +278,7 @@ async function projectVulnerabilityReadModel(
   await db.prepare(
     `INSERT INTO vulnerabilities (id, cve_id, title, description, severity, cvss_score, cvss_vector, is_exploited_in_wild, published_at, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       cve_id = COALESCE(excluded.cve_id, vulnerabilities.cve_id),
+     ON CONFLICT(cve_id) DO UPDATE SET
        title = excluded.title,
        description = excluded.description,
        severity = CASE
