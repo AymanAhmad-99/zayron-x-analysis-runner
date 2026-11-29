@@ -1,0 +1,74 @@
+/**
+ * PHASE 16C — materialized vulnerability read flags.
+ *
+ * The public list and curated sitemap order/filter on facts that live in OTHER
+ * tables (PoCs, detection rules, actor links, published news). Computing them
+ * with correlated `EXISTS` per row is what made a crawler page read millions of
+ * D1 rows. The ingest writers call {@link refreshVulnFlags} after landing new
+ * evidence so `vulnerabilities.has_poc` / `has_detection_rule` /
+ * `has_actor_link` / `has_news_link` / `index_tier` stay TRUE in O(1) reads.
+ *
+ * Safety: the refresh is keyed by `cve_id`, bounded per call, and never touches
+ * any other column. A failure returns false and is the caller's to log; it can
+ * never abort an ingest pass.
+ */
+
+const CVE_ID_RE = /^CVE-\d{4}-\d{4,19}$/;
+
+/** Recomputes every flag for one row. `?1` = cve_id. */
+export const VULN_FLAGS_REFRESH_SQL = `
+UPDATE vulnerabilities SET
+  has_poc = CASE
+    WHEN EXISTS (SELECT 1 FROM cve_pocs p WHERE p.cve_id = vulnerabilities.cve_id) THEN 1 ELSE 0 END,
+  has_detection_rule = CASE
+    WHEN EXISTS (
+      SELECT 1 FROM detection_rules d
+       WHERE d.kind = 'cve' AND d.match_key = vulnerabilities.cve_id
+    ) THEN 1 ELSE 0 END,
+  has_actor_link = CASE
+    WHEN EXISTS (
+      SELECT 1 FROM threat_actors a
+       WHERE EXISTS (
+         SELECT 1 FROM json_each(a.cves_json)
+          WHERE UPPER(json_each.value) = UPPER(vulnerabilities.cve_id)
+       )
+    ) THEN 1 ELSE 0 END,
+  has_news_link = CASE
+    WHEN EXISTS (
+      SELECT 1
+        FROM entity_mentions m
+        JOIN news_articles n ON n.id = m.news_id AND n.status = 'PUBLISHED'
+       WHERE m.entity_type = 'cve'
+         AND UPPER(m.entity_slug) = UPPER(vulnerabilities.cve_id)
+    ) THEN 1 ELSE 0 END,
+  index_tier = CASE
+    WHEN is_exploited_in_wild = 1 OR has_poc = 1 OR has_detection_rule = 1
+      OR has_actor_link = 1 OR has_news_link = 1
+      OR (kev_due_date IS NOT NULL AND TRIM(kev_due_date) <> '')
+      OR (cvss_score IS NOT NULL AND provenance_state = 'AUTHORITATIVE_VERIFIED')
+    THEN 1 ELSE 2 END
+WHERE cve_id = ?1`;
+
+/** Bounded refresh of the rows touched by ONE ingest pass. */
+export async function refreshVulnFlags(
+  db: Pick<D1Database, "prepare" | "batch">,
+  cveIds: Iterable<unknown>,
+  maxRows = 200,
+): Promise<number> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of cveIds) {
+    const cve = String(raw ?? "").trim().toUpperCase();
+    if (!CVE_ID_RE.test(cve) || seen.has(cve)) continue;
+    seen.add(cve);
+    unique.push(cve);
+    if (unique.length >= Math.max(1, maxRows)) break;
+  }
+  if (unique.length === 0) return 0;
+  try {
+    await db.batch(unique.map((cve) => db.prepare(VULN_FLAGS_REFRESH_SQL).bind(cve)));
+    return unique.length;
+  } catch {
+    return 0;
+  }
+}

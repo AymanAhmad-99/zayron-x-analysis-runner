@@ -168,6 +168,19 @@ import {
   type SitemapItem,
 } from './sitemap';
 import { backfillCandidateSelectionSql } from './vulnerabilityPriority';
+import { defaultEdgeCache } from './edgeCache';
+import {
+  decodeVulnerabilityCursor,
+  encodeVulnerabilityCursor,
+  readCachedVulnerabilityCount,
+  VULNERABILITY_KEYSET_ORDER_BY,
+  VULNERABILITY_LIST_COLUMNS,
+  VULNERABILITY_LIST_ORDER_BY,
+  VULNERABILITY_LIST_WHERE,
+  vulnerabilityCountCacheRequest,
+  vulnerabilityKeysetPredicate,
+  writeCachedVulnerabilityCount,
+} from './vulnerabilityRead';
 import { createD1ProviderStatePort } from './aiProviderState';
 import { attackMappingClaim } from '../../../packages/intelligence/src/sources/adapters';
 import { assessDetectionEvidence, buildAuthoritativeAdvisory, classifyPublicationWriteResult, decodeStoredAnalysis, decodeStoredStructuredReport, evaluatePublicationWrite, projectVulnerabilityReportPublicRead, projectVulnerabilityReportRead, publicationOverwriteGuardSql, reportAnalysisAvailability } from '../../../packages/intelligence/src/vulnerability/reportIntegrity';
@@ -477,7 +490,7 @@ function slimListSummaries<T extends { summary?: unknown }>(items: T[]): T[] {
   });
 }
 
-function jsonResponse(data: unknown, status = 200, cacheTtlSeconds = 300) {
+function jsonResponse(data: unknown, status = 200, cacheTtlSeconds = 300, staleWhileRevalidateSeconds = 600) {
   const headers: Record<string, string> = {
     ...CORS_HEADERS,
   };
@@ -486,7 +499,7 @@ function jsonResponse(data: unknown, status = 200, cacheTtlSeconds = 300) {
     // response is served by the Cloudflare CDN for 300s (plus a 600s
     // stale-while-revalidate window) and costs zero D1 reads. Authenticated and
     // non-200 responses are rewritten to `private, no-store` by the boundary.
-    headers['Cache-Control'] = `public, max-age=${cacheTtlSeconds}, s-maxage=${cacheTtlSeconds}, stale-while-revalidate=600`;
+    headers['Cache-Control'] = `public, max-age=${cacheTtlSeconds}, s-maxage=${cacheTtlSeconds}, stale-while-revalidate=${staleWhileRevalidateSeconds}`;
   }
   return new Response(JSON.stringify(data), {
     status,
@@ -5436,7 +5449,16 @@ const worker = {
               publicAdvisory = buildAuthoritativeAdvisory(advisoryRow);
             }
             const readReport = projectVulnerabilityReportPublicRead(parsedReport, { publicAdvisory });
-            return jsonResponse({ status: readReport.publication_status === 'WITHHELD' ? 'ANALYSIS_UNAVAILABLE' : 'SUCCESS', report: readReport });
+            // PHASE 16C — the bounded reverse newsroom feed rides in the canonical
+            // detail payload, so the SSR dossier does not pay a second sequential
+            // `getRelatedNewsForEntity` round trip on every render.
+            const relatedNews = /^CVE-\d{4}-\d{4,19}$/i.test(cleanId)
+              ? await loadRelatedNews(env.DB, 'cve', cleanId.toUpperCase()).catch(() => [])
+              : [];
+            return jsonResponse({
+              status: readReport.publication_status === 'WITHHELD' ? 'ANALYSIS_UNAVAILABLE' : 'SUCCESS',
+              report: { ...readReport, related_news: relatedNews },
+            });
           }
         } catch (dbErr: any) {
           d1Failed = true;
@@ -6228,8 +6250,12 @@ const worker = {
         const vendor = (url.searchParams.get('vendor') || '').trim().slice(0, 80);
 
         // Gate 3A.3 — quarantined rows are never listed publicly.
-        let query = `SELECT * FROM vulnerabilities WHERE provenance_state <> 'SYNTHETIC_UNVERIFIED'`;
-        let countQuery = `SELECT COUNT(*) as total FROM vulnerabilities WHERE provenance_state <> 'SYNTHETIC_UNVERIFIED'`;
+        // PHASE 16C — `query`/`countQuery` accumulate only the WHERE fragment so
+        // the page can carry the slim projection, the keyset predicate and the
+        // index-ordered sort. Both start from the index-friendly provenance IN
+        // list (an inequality on the leading index column disables the scan).
+        let query = VULNERABILITY_LIST_WHERE;
+        let countQuery = VULNERABILITY_LIST_WHERE;
         const params: any[] = [];
         const countParams: any[] = [];
 
@@ -6299,42 +6325,61 @@ const worker = {
           countParams.push(cveLike, like, like);
         }
 
+        // PHASE 16C — the page reads the covering index in order: no correlated
+        // EXISTS, no CASE sort, no `SELECT *`, and (for offset paging) one extra
+        // row instead of a per-request COUNT(*).
+        const cursor = decodeVulnerabilityCursor(url.searchParams.get('cursor'));
+        const pageParams: any[] = [...params];
+        let pageSql: string;
         if (q) {
-          query += ` ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+          // Search keeps relevance-by-recency; a search is never cursor-paged.
+          pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+          pageParams.push(limit + 1, offset);
+        } else if (cursor) {
+          const keyset = vulnerabilityKeysetPredicate(cursor);
+          pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} AND ${keyset.sql} ORDER BY ${VULNERABILITY_KEYSET_ORDER_BY} LIMIT ?`;
+          pageParams.push(...keyset.params, limit + 1);
         } else {
-          const linkedThreatCves = await loadLinkedThreatCves(env.DB).catch(() => null);
-          const actorCveInList = formatCveSqlInList(linkedThreatCves?.actorCves);
-          const actorPriorityExpr = actorCveInList
-            ? `(CASE WHEN cve_id IN (${actorCveInList}) THEN 0 ELSE 1 END) ASC,`
-            : '';
-          query += ` ORDER BY
-            (CASE WHEN is_exploited_in_wild = 1 THEN 0 ELSE 1 END) ASC,
-            (CASE WHEN EXISTS (SELECT 1 FROM cve_pocs p WHERE p.cve_id = vulnerabilities.cve_id) THEN 0 ELSE 1 END) ASC,
-            (CASE WHEN EXISTS (SELECT 1 FROM detection_rules d WHERE d.kind = 'cve' AND d.match_key = vulnerabilities.cve_id) THEN 0 ELSE 1 END) ASC,
-            ${actorPriorityExpr}
-            COALESCE(epss_score, 0) DESC,
-            COALESCE(cvss_score, 0) DESC,
-            created_at DESC
-            LIMIT ? OFFSET ?`;
+          pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} ORDER BY ${VULNERABILITY_LIST_ORDER_BY} LIMIT ? OFFSET ?`;
+          pageParams.push(limit + 1, offset);
         }
-        params.push(limit, offset);
+
+        // The total is per filter bucket, not per page: a cached 1h total means
+        // page 2..N cost one page read and ZERO count scans.
+        const countCacheKey = vulnerabilityCountCacheRequest(url, env);
+        const countCache = defaultEdgeCache();
+        let total = await readCachedVulnerabilityCount(countCache, countCacheKey);
 
         try {
-          // ZX-16: the page and its COUNT are one D1 batch, not two independent
-          // round trips. `SELECT *` stays deliberate: the web client's
-          // VulnerabilityDetail read model consumes the full row shape, and
-          // narrowing the column list here would drop fields from the public JSON
-          // contract.
-          const [rows, countResult] = await env.DB.batch<Record<string, unknown>>([
-            env.DB.prepare(query).bind(...params),
-            env.DB.prepare(countQuery).bind(...countParams),
-          ]);
-          const countRow = (countResult.results?.[0] ?? {}) as { total?: number };
-          const total = Number(countRow.total ?? rows.results.length);
+          // ZX-16: page + (first) count are one D1 batch, not two round trips.
+          const statements: any[] = [env.DB.prepare(pageSql).bind(...pageParams)];
+          if (total === null) {
+            statements.push(
+              env.DB.prepare(`SELECT COUNT(*) as total FROM vulnerabilities WHERE ${countQuery}`).bind(...countParams),
+            );
+          }
+          const results = await env.DB.batch<Record<string, unknown>>(statements);
+          const pageRows = (results[0]?.results ?? []) as Record<string, unknown>[];
+          const hasMore = pageRows.length > limit;
+          const rows = hasMore ? pageRows.slice(0, limit) : pageRows;
+          if (total === null) {
+            const countRow = (results[1]?.results?.[0] ?? {}) as { total?: number };
+            const counted = Number(countRow.total);
+            total = Number.isFinite(counted) ? counted : rows.length;
+            ctx.waitUntil(writeCachedVulnerabilityCount(countCache, countCacheKey, total));
+          }
+          const nextCursor = hasMore && rows.length > 0
+            ? encodeVulnerabilityCursor(rows[rows.length - 1])
+            : null;
           // PHASE 16B — ONE canonical DTO so REST consumers and web SSR agree.
-          const data = (rows.results as Record<string, unknown>[]).map((row) => applyVulnerabilityDto(row));
+          const data = rows.map((row) => applyVulnerabilityDto(row));
           return withApiKeyHeaders(
-            jsonResponse({ data, meta: { total, limit, offset } }),
+            // The list is the crawler's hot path: a 4h stale window means a
+            // revalidation storm can never turn into a D1 read storm.
+            jsonResponse({
+              data,
+              meta: { total, limit, offset, has_more: hasMore, next_cursor: nextCursor },
+            }, 200, 300, 14400),
             developerContext,
           );
         } catch (dbErr: any) {

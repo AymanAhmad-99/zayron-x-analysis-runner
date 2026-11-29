@@ -25,6 +25,8 @@
  *   - Bounded: two subrequests per CVE, hard timeout, and no retries.
  */
 
+import { refreshVulnFlags } from './vulnFlags';
+
 export interface CveReferenceRecord {
   url: string;
   source: string;
@@ -703,6 +705,8 @@ export async function enrichOneCve(
       patch.modified_at ?? null,
       cveId,
     ).run();
+    // PHASE 16C — a CVSS score makes the row Tier 1 (curated sitemap eligible).
+    await refreshVulnFlags(env.DB, [cveId]);
   } catch (error) {
     return { status: 'FAILED', patch, facts, errors: [...errors, `UPDATE_FAILED:${String((error as Error)?.message || error).slice(0, 140)}`] };
   }

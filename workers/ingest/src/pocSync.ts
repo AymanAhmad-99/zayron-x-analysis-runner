@@ -26,6 +26,7 @@
  */
 
 import { buildIndexNowUrls, pingIndexNow } from './newsIngest';
+import { refreshVulnFlags } from './vulnFlags';
 
 export const POC_REPO = 'nomi-sec/PoC-in-GitHub';
 export const POC_BRANCH = 'master';
@@ -215,6 +216,9 @@ export async function runPocSync(
   }
 
   if (env?.INDEXNOW_KEY && summary.pocs_written > 0 && summary.cvss.length > 0) {
+    // PHASE 16C — materialize `has_poc`/`index_tier` for the CVEs this pass
+    // touched, so the list no longer probes `cve_pocs` per row.
+    await refreshVulnFlags(env.DB, summary.cvss);
     await pingIndexNow(
       buildIndexNowUrls({ cveIds: summary.cvss, includeExploitsHub: true }),
       env.INDEXNOW_KEY,

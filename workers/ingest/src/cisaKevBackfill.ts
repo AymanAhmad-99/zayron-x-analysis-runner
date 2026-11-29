@@ -112,6 +112,8 @@ export const KEV_UPSERT_SQL = `
   )
   ON CONFLICT(cve_id) DO UPDATE SET
     is_exploited_in_wild = 1,
+    -- PHASE 16C — KEV membership alone makes the row curated.
+    index_tier = 1,
     -- PHASE 15 — never keep a broken UNKNOWN; KEV rows are elevated at the
     -- read boundary, and an unscored row is an honest Pending CVSS.
     severity = CASE

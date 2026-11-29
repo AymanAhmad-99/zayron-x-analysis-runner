@@ -133,6 +133,12 @@ function createSqliteD1() {
       created_at TEXT,
       updated_at TEXT
     );
+    -- PHASE 16C materialized read flags (migration 0045).
+    ALTER TABLE vulnerabilities ADD COLUMN has_poc INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE vulnerabilities ADD COLUMN has_detection_rule INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE vulnerabilities ADD COLUMN has_actor_link INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE vulnerabilities ADD COLUMN has_news_link INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE vulnerabilities ADD COLUMN index_tier INTEGER NOT NULL DEFAULT 2;
     CREATE TABLE actors (id TEXT PRIMARY KEY, name TEXT, slug TEXT, aliases TEXT);
     CREATE TABLE malware (id TEXT PRIMARY KEY, name TEXT, slug TEXT, family TEXT);
     CREATE TABLE iocs (id TEXT PRIMARY KEY, normalized_value TEXT, type TEXT, event_id TEXT);

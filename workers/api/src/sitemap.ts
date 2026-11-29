@@ -154,13 +154,13 @@ export function curatedVulnerabilitySitemapWhere(linkedCveIds?: Iterable<string>
   AND (
     is_exploited_in_wild = 1
     OR (kev_due_date IS NOT NULL AND TRIM(kev_due_date) <> '')
-    OR EXISTS (SELECT 1 FROM cve_pocs p WHERE p.cve_id = vulnerabilities.cve_id)
-    OR EXISTS (SELECT 1 FROM detection_rules d WHERE d.kind = 'cve' AND d.match_key = vulnerabilities.cve_id)${linkedClause}
-    OR EXISTS (
-      SELECT 1 FROM entity_mentions m
-      JOIN news_articles n ON n.id = m.news_id AND n.status = 'PUBLISHED'
-      WHERE m.entity_type = 'cve' AND UPPER(m.entity_slug) = vulnerabilities.cve_id
-    )
+    -- PHASE 16C — materialized flags replace the three correlated probes that
+    -- read one row per CVE per sitemap shard.
+    OR has_poc = 1
+    OR has_detection_rule = 1
+    OR has_actor_link = 1
+    OR has_news_link = 1
+    OR index_tier = 1${linkedClause}
   )`;
 }
 

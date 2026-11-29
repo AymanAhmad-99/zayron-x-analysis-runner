@@ -14,6 +14,8 @@
  * template over the source's title/facts plus ZAYRON-X catalog telemetry.
  */
 
+import { refreshVulnFlags } from './vulnFlags';
+
 export const NEWS_FEEDS = [
   {
     name: "CISA Advisories",
@@ -850,6 +852,12 @@ export async function runNewsIngestPass(
     }
 
     await env.DB.batch(statements);
+    // PHASE 16C — a published briefing that cites a CVE makes that row curated
+    // (`has_news_link`/`index_tier`), which the sitemap gate now reads directly.
+    await refreshVulnFlags(
+      env.DB,
+      mentions.filter((mention) => mention.entity_type === 'cve').map((mention) => mention.entity_slug),
+    );
     articlesWritten += 1;
     mentionsWritten += mentions.length;
     writtenUrls.push(`https://zayron-x.co/news/${slug}`);

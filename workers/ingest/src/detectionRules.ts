@@ -11,6 +11,7 @@
  */
 
 import type { Budget } from './iocIngest';
+import { refreshVulnFlags } from './vulnFlags';
 
 export const NUCLEI_TREE =
   'https://api.github.com/repos/projectdiscovery/nuclei-templates/git/trees/main?recursive=1';
@@ -282,6 +283,13 @@ export async function syncDetectionRules(
     await env.DB.batch(batch);
     written += batch.length;
   }
+
+  // PHASE 16C — maintain `has_detection_rule`/`index_tier` for the CVE rules
+  // that just landed, so the public list is a pure index read.
+  await refreshVulnFlags(
+    env.DB,
+    rules.filter((rule) => rule.kind === 'cve').map((rule) => rule.match_key),
+  );
 
   return {
     status: 'OK',

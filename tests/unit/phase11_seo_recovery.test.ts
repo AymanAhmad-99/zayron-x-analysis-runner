@@ -97,8 +97,12 @@ describe("PHASE 11-SEO-RECOVERY (v2) — legacy purge, curation, hubs & hydratio
     const rows = sitemapRowsQuery("vulnerabilities", [], 2000, 0, ["CVE-2024-1234"]);
     const count = sitemapCountQuery("vulnerabilities", [], ["CVE-2024-1234"]);
     expect(rows.sql).toContain("is_exploited_in_wild = 1");
-    expect(rows.sql).toContain("cve_pocs");
-    expect(rows.sql).toContain("detection_rules");
+    // PHASE 16C — the gate reads materialized flags, never a per-row probe of
+    // cve_pocs/detection_rules/news_articles.
+    expect(rows.sql).toContain("has_poc = 1");
+    expect(rows.sql).toContain("has_detection_rule = 1");
+    expect(rows.sql).toContain("has_news_link = 1");
+    expect(rows.sql).not.toContain("EXISTS");
     expect(rows.sql).toContain("CVE-2024-1234");
     expect(rows.sql).not.toContain("json_each");
     expect(rows.sql).toContain("modified_at");

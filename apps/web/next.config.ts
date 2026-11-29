@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL } from "./app/lib/ssrCachePolicy";
 
 /**
  * ZX-12 — baseline security headers for every web response.
@@ -161,6 +162,22 @@ const nextConfig: NextConfig = {
         source: "/intelligence/campaigns/:path*",
         headers: [
           { key: "Cache-Control", value: "public, s-maxage=300, stale-while-revalidate=600" },
+        ],
+      },
+      // PHASE 16C — the public vulnerability index and every advisory used to
+      // reach the browser with `no-store`. An anonymous 200 now carries the same
+      // 300s window the API uses, with a 1h stale fallback, so a crawler hit is
+      // answered from the edge instead of re-rendering and re-reading D1.
+      {
+        source: "/intelligence/vulnerabilities",
+        headers: [
+          { key: "Cache-Control", value: PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL },
+        ],
+      },
+      {
+        source: "/intelligence/vulnerabilities/:path*",
+        headers: [
+          { key: "Cache-Control", value: PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL },
         ],
       },
     ];

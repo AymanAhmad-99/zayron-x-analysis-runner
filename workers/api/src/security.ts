@@ -612,7 +612,7 @@ export interface RateLimitResult {
   allowed: boolean;
   retryAfterSeconds: number;
   remaining: number;
-  source?: "durable" | "fallback" | "memory";
+  source?: "durable" | "fallback" | "memory" | "internal";
   /**
    * True when the durable decision could not be made and the limiter failed
    * open. The boundary still fails closed for sensitive endpoint classes.
@@ -1019,7 +1019,15 @@ async function runSecurityBoundary(
   const identity = auth.role === "public" ? ip : `${auth.role}:${ip}`;
 
   let decision: RateLimitResult;
-  try {
+  if (isTrustedInternalSsrRequest(request, url)) {
+    // PHASE 16C — a trusted Worker-to-Worker read (the `API` service binding,
+    // `https://api.internal/api/v1/...`) is not a public client: it must never
+    // burn a D1 `api_rate_limits` write or a bucket token that public traffic
+    // needs. The binding is only reachable from this account's own Workers; an
+    // external request cannot forge the internal origin because Cloudflare
+    // routes by the real Host header, never by the URL a Worker constructs.
+    decision = { allowed: true, retryAfterSeconds: 0, remaining: 0, source: "internal" };
+  } else try {
     decision = await activeLimiter.check(`${endpointClass}:${identity}`, RATE_LIMITS[endpointClass]);
   } catch (err: any) {
     // Durable store failure policy:
@@ -1091,12 +1099,13 @@ async function runSecurityBoundary(
           });
         });
         if (options.waitUntil) options.waitUntil(store);
-        const headers = new Headers(live.headers);
-        headers.set(EDGE_CACHE_STATUS_HEADER, "MISS");
-        return new Response(live.body, { status: live.status, statusText: live.statusText, headers });
+        return withEdgeCacheStatus(live, "MISS");
       }
     }
 
+    // A cacheable request whose response is not storable (a 404, a degraded
+    // 503, a `private` policy) is an explicit BYPASS, never a silent one.
+    if (edgeCacheKey) return withEdgeCacheStatus(live, "BYPASS");
     return live;
   } catch (err: any) {
     console.error("[SECURITY_BOUNDARY] unhandled dispatch failure", {
@@ -1178,6 +1187,19 @@ function withNonProdRobotsTag(response: Response, request: Request): Response {
  * plus the Phase 7A correlation/allowance headers on every `/api/v1/*` reply
  * and `X-Robots-Tag: noindex, nofollow` on non-apex API origins (`api.zayron-x.co`, `*.workers.dev`).
  */
+/** A read transported over the in-account `API` service binding, not the public internet. */
+export function isTrustedInternalSsrRequest(request: Request, url: URL = new URL(request.url)): boolean {
+  if (request.method.toUpperCase() !== "GET") return false;
+  return url.hostname.trim().toLowerCase() === "api.internal" && url.pathname.startsWith("/api/v1/");
+}
+
+/** Copy a response, stamping the edge-cache diagnostic without mutating the live one. */
+function withEdgeCacheStatus(response: Response, status: "HIT" | "MISS" | "BYPASS"): Response {
+  const headers = new Headers(response.headers);
+  headers.set(EDGE_CACHE_STATUS_HEADER, status);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 export async function withSecurityBoundary(
   request: Request,
   env: BoundaryEnv,

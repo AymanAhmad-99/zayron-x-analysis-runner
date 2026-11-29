@@ -145,7 +145,11 @@ describe('3 — one bounded pulse', () => {
     expect(pulse.strategic?.generated).toBe(0);
     // Only authoritative writes were attempted.
     expect(statements.some((sql) => sql.includes('INSERT INTO vulnerabilities') || sql.includes('INTO vulnerabilities'))).toBe(true);
-    expect(statements.some((sql) => /intelligence_events|source_messages|articles/.test(sql))).toBe(false);
+    // PHASE 16C — the materialized-flag refresh also touches
+    // `vulnerabilities`, so only an INSERT into a legacy table is a violation.
+    expect(
+      statements.some((sql) => /INSERT\s+INTO\s+(intelligence_events|source_messages|articles)/i.test(sql)),
+    ).toBe(false);
   });
 
   it('a total NVD failure is reported, never thrown', async () => {

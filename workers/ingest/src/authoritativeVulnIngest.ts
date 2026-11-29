@@ -20,6 +20,7 @@
  * sentinel.
  */
 import { canonicalCveRowId } from '@zayron/intelligence';
+import { refreshVulnFlags } from './vulnFlags';
 
 export interface EnvLike {
   DB: any;
@@ -585,5 +586,8 @@ export async function runAuthoritativeVulnIngest(
       summary.errors.push(`PERSIST_FAILED:${record.cve_id}:${String((error as Error)?.message || error).slice(0, 160)}`);
     }
   }
+  // PHASE 16C — keep the materialized read flags in step with the rows this
+  // pulse created or updated (Tier 1 when scored/KEV, PoC/rule links inherited).
+  await refreshVulnFlags(env.DB, summary.cves);
   return summary;
 }

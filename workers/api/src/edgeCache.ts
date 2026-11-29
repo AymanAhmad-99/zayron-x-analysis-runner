@@ -160,11 +160,35 @@ export function isEdgeCacheEligible(request: Request, url: URL = new URL(request
  * to a server.
  */
 export function edgeCacheRequest(request: Request, url: URL = new URL(request.url), env: EdgeCacheEnv = {}): Request {
-  const key = new URL(url.toString());
-  key.hash = "";
+  const key = canonicalEdgeCacheUrl(url);
   const epoch = resolveEdgeCacheEpoch(env);
   if (epoch) key.searchParams.set(EDGE_CACHE_EPOCH_PARAM, epoch);
   return new Request(key.toString(), { method: "GET" });
+}
+
+/**
+ * PHASE 16C — ONE cache entry for browser/crawler and SSR reads.
+ *
+ * A server-side read through the `API` service binding arrives at
+ * `https://api.internal/api/v1/...`, while a public request arrives at
+ * `https://zayron-x.co/api/v1/...`. Keying on the raw URL gave the same public
+ * payload two different `caches.default` entries, so every SSR render missed
+ * the object the CDN had just stored (and vice versa). The internal origin is
+ * normalized to the canonical public origin; query parameters are sorted so
+ * `?limit=25&offset=0` and `?offset=0&limit=25` are the same key. Any other
+ * host is left untouched, so preview isolation is preserved.
+ */
+export function canonicalEdgeCacheUrl(url: URL): URL {
+  const key = new URL(url.toString());
+  if (key.hostname.trim().toLowerCase() === "api.internal") {
+    key.protocol = "https:";
+    key.host = "zayron-x.co";
+  }
+  key.hash = "";
+  const params = [...key.searchParams.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  key.search = "";
+  for (const [name, value] of params) key.searchParams.append(name, value);
+  return key;
 }
 
 /** Cache-key parameter that carries the cache generation. */

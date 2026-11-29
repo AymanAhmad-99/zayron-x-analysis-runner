@@ -244,16 +244,16 @@ LEGACY_FREEZE = "true"
 # only change needed to lift the protective TTLs.
 FREE_TIER_MODE = "true"
 ALLOWED_ORIGINS = "https://zayron-x.co,https://www.zayron-x.co"
-# PHASE 7A contract: public reads are served from the edge cache for 300s.
-# This is the `s-maxage` the CDN advertises on every public catalog response;
-# the 600s stale-while-revalidate window is emitted by `jsonResponse()`.
+# PHASE 16C — 1 hour. Public catalogs change on an hourly cadence, and every
+# crawler revalidation that reaches the Worker costs D1 reads. The vulnerability
+# and sitemap routes additionally advertise a 4h stale-while-revalidate window.
 # Overridable per environment without a code change; absent/invalid falls back
 # to the 14400s Free-tier default in edgeCache.ts.
-PUBLIC_EDGE_CACHE_TTL_SECONDS = "300"
+PUBLIC_EDGE_CACHE_TTL_SECONDS = "3600"
 # Cache generation. Bump it whenever a release changes the SHAPE or MEANING of a
 # cached public record (schema migration, re-enrichment, brief contract), so the
 # new payload is served immediately instead of after the TTL above.
-PUBLIC_EDGE_CACHE_EPOCH = "api-v1-2026-11-28a"
+PUBLIC_EDGE_CACHE_EPOCH = "api-v1-2026-11-29a"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # OPTIONAL DEAD-LETTER QUEUE (env.DLQ)

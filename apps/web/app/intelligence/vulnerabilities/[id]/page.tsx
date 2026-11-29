@@ -149,9 +149,15 @@ export default async function VulnerabilityDetailPage({ params }: Props) {
         })
       : null;
 
-  // PHASE 9B — the intelligence projection does not carry news edges, so the
-  // reverse feed is read from the newsroom's entity filter (cached 300s).
-  const relatedNews = await getRelatedNewsForEntity("cve", String((report as any).cve_id || id).toUpperCase()).catch(() => []);
+  // PHASE 16C — the canonical detail payload already carries the bounded
+  // reverse feed, so the page no longer pays a second sequential API round trip
+  // on every SSR render. An ABSENT field (older API) still falls back to the
+  // newsroom entity read; an empty array is a real "nothing cites this CVE".
+  type RelatedNewsItem = Awaited<ReturnType<typeof getRelatedNewsForEntity>>[number];
+  const embeddedNews = (report as { related_news?: RelatedNewsItem[] }).related_news;
+  const relatedNews: RelatedNewsItem[] = Array.isArray(embeddedNews)
+    ? embeddedNews
+    : await getRelatedNewsForEntity("cve", String((report as any).cve_id || id).toUpperCase()).catch(() => []);
 
   return (
     <>

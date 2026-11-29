@@ -611,6 +611,19 @@ export interface CveMeshLinks {
 
 export interface VulnerabilityDetail {
   intelligence_id?: string;
+  /**
+   * PHASE 16C — the reverse newsroom feed is embedded in the detail payload so
+   * the SSR page never issues a second sequential `getRelatedNewsForEntity`
+   * request. `undefined` means the field was absent (older API) and the page
+   * falls back; an empty array is an honest "no briefings cite this CVE".
+   */
+  related_news?: Array<{
+    slug: string;
+    title: string;
+    category?: string;
+    severity?: string;
+    published_at?: string;
+  }>;
   schema_version?: string;
   title?: string;
   summary?: string;
@@ -744,6 +757,9 @@ export async function getVulnerabilityDetail(id: string): Promise<ApiResult<Vuln
             linked_campaigns: (Array.isArray(d.linked_campaigns) ? d.linked_campaigns : []) as MeshEntityRef[],
             detection_rules: (Array.isArray(d.detection_rules) ? d.detection_rules : []) as VulnerabilityDetail["detection_rules"],
             in_exploit_radar: Boolean(d.in_exploit_radar),
+            related_news: Array.isArray(d.related_news)
+              ? (d.related_news as NonNullable<VulnerabilityDetail["related_news"]>)
+              : undefined,
             relations: [],
           }
         };

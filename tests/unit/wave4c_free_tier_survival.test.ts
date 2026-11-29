@@ -633,14 +633,14 @@ describe("Wave 4C — API worker config", () => {
 
   test("the edge cache TTL is declared as configuration, not code", () => {
     const vars = tomlSection(api, "[vars]");
-    // Phase 7A replaced the Wave 4C 4h value with the published developer
-    // contract: every public read advertises `s-maxage=300` plus a 600s
-    // stale-while-revalidate window, which is what /api/v1/openapi.json documents.
-    // The assertion still holds its original purpose — the TTL is configuration,
-    // never a literal in the handler — and the 14400s Free-tier default remains
-    // in `edgeCache.ts` for any environment that omits the variable.
-    expect(vars).toContain('PUBLIC_EDGE_CACHE_TTL_SECONDS = "300"');
-    expect(vars).toContain("PHASE 7A contract");
+    // PHASE 16C raised the edge TTL to one hour: public catalogs change on an
+    // hourly cadence and every crawler revalidation that reaches the Worker
+    // costs D1 reads. The assertion still holds its original purpose — the TTL
+    // is configuration, never a literal in the handler — and the 14400s
+    // Free-tier default remains in `edgeCache.ts` for any environment that
+    // omits the variable.
+    expect(vars).toContain('PUBLIC_EDGE_CACHE_TTL_SECONDS = "3600"');
+    expect(vars).toContain("PHASE 16C");
     expect(vars).toContain('ENVIRONMENT = "production"');
     expect(api).toContain("Free-tier default");
   });
