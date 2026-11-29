@@ -1,4 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  isPublicVulnerabilityPath,
+  PRIVATE_HTML_CACHE_CONTROL,
+  vulnerabilityHtmlCacheControl,
+} from "./app/lib/ssrCachePolicy";
 
 /**
  * Canonical host enforcement (SEO).
@@ -113,10 +118,16 @@ function applyNonProdRobots(response: NextResponse, host: string): NextResponse 
  * with ISR `no-store` routes). Cacheability for verified 200 OK routes is emitted by
  * `next.config.ts` (for guaranteed static routes) and per-route `revalidate = 300`.
  */
-function withPageCache(response: NextResponse, url: URL, host: string): NextResponse {
+function withPageCache(
+  response: NextResponse,
+  url: URL,
+  host: string,
+  method = "GET",
+  headers?: Headers,
+): NextResponse {
   if (host !== "" && host !== CANONICAL_HOST) {
     response.headers.set("X-Robots-Tag", "noindex, nofollow");
-    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Cache-Control", PRIVATE_HTML_CACHE_CONTROL);
     return response;
   }
 
@@ -133,17 +144,34 @@ function withPageCache(response: NextResponse, url: URL, host: string): NextResp
     if (url.searchParams.get("view") === "wire") {
       response.headers.set("X-Robots-Tag", "noindex, follow");
     }
-    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Cache-Control", PRIVATE_HTML_CACHE_CONTROL);
     return response;
   }
 
   if (path === "/intelligence/vulnerabilities" && (url.searchParams.has("q") || url.searchParams.has("severity"))) {
-    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Cache-Control", PRIVATE_HTML_CACHE_CONTROL);
     return response;
   }
 
+  // PHASE 16D.1 — Non-GET/HEAD or authenticated requests on vulnerability HTML routes
+  // are never cacheable; anonymous GET/HEAD Cache-Control is status-aware post-render
+  // in `worker.ts` so transient 503s and `rss.xml` are never stamped s-maxage=300.
+  if (isPublicVulnerabilityPath(path)) {
+    const upperMethod = method.toUpperCase();
+    const authenticated = Boolean(
+      headers?.get("authorization") || headers?.get("cookie") || headers?.get("x-api-key"),
+    );
+    if (authenticated || (upperMethod !== "GET" && upperMethod !== "HEAD")) {
+      response.headers.set(
+        "Cache-Control",
+        vulnerabilityHtmlCacheControl(200, { method: upperMethod, authenticated }),
+      );
+      return response;
+    }
+  }
+
   if (path === "/intelligence/iocs" && (url.searchParams.get("q") ?? "").trim().length > 0) {
-    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Cache-Control", PRIVATE_HTML_CACHE_CONTROL);
     return response;
   }
 
@@ -248,7 +276,7 @@ export function middleware(request: NextRequest): NextResponse {
     return REDIRECT_HOSTS.has(host) ? redirectResponse : applyNonProdRobots(redirectResponse, host);
   }
 
-  return withPageCache(harden(NextResponse.next()), url, host);
+  return withPageCache(harden(NextResponse.next()), url, host, request.method, request.headers);
 }
 
 export const config = {

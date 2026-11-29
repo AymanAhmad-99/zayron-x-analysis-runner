@@ -37,18 +37,22 @@ SELECT id, slug, title, verdict, summary, category, severity, published_at
 
 export const SELECT_SYNDICATION_KEV_SQL = `
 SELECT cve_id, title, description, cvss_score, epss_score, affected_vendor,
-       affected_product, is_exploited_in_wild, kev_due_date, severity, published_at, modified_at
+       affected_product, is_exploited_in_wild, kev_due_date, severity, published_at, modified_at,
+       index_tier
   FROM vulnerabilities
  WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'
+   AND index_tier = 1
    AND is_exploited_in_wild = 1
  ORDER BY epss_score DESC, cvss_score DESC
  LIMIT 10`;
 
 export const SELECT_SYNDICATION_HIGH_EPSS_SQL = `
 SELECT cve_id, title, description, cvss_score, epss_score, affected_vendor,
-       affected_product, is_exploited_in_wild, kev_due_date, severity, published_at, modified_at
+       affected_product, is_exploited_in_wild, kev_due_date, severity, published_at, modified_at,
+       index_tier
   FROM vulnerabilities
  WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'
+   AND index_tier = 1
    AND is_exploited_in_wild = 0
    AND epss_score >= 0.5
  ORDER BY epss_score DESC, cvss_score DESC
@@ -141,6 +145,10 @@ function mapNewsRow(row: Record<string, unknown>, siteUrl: string): SyndicationI
 }
 
 function mapVulnerabilityRow(row: Record<string, unknown>, siteUrl: string): SyndicationItem | null {
+  // PHASE 16D.1 — belt-and-suspenders guard: never syndicate Tier-2 stubs or unverified rows.
+  if (row.index_tier !== undefined && row.index_tier !== null && Number(row.index_tier) !== 1) {
+    return null;
+  }
   const cveId = String(row.cve_id ?? "").trim().toUpperCase();
   if (!cveId) return null;
 

@@ -134,6 +134,7 @@ import { loadNewsArticle, loadNewsIndex, loadNewsTelemetry, loadRelatedNews, NEW
 import { loadWireFeed, WIRE_CACHE_SECONDS } from './wire';
 import { loadRegion, loadRegions, loadVendor, loadVendors, isRegionCode } from './programmaticHubs';
 import { buildLlmsFullTxt, buildLlmsTxt, collectLlmsData, LLMS_CACHE_SECONDS } from './llmsTxt';
+import { handlePipelineHealth } from './pipelineHealth';
 import {
   EDL_PREVIEW_MAX_LINES,
   IOC_BULK_MAX_ITEMS,
@@ -1394,123 +1395,9 @@ const worker = {
       // ZX-13: the status is COMPUTED from real dependency state, never a
       // literal. `HEALTHY` requires a reachable D1 and a readable
       // `ai_provider_state` ledger whose provider is actually usable.
-      // PHASE 7D — public pipeline health. One row per stage, best effort: a
-      // stage that cannot be read reports `null` rather than failing the whole
-      // document, so a single degraded table never hides the others.
+      // PHASE 7D / 16D.1 — public pipeline health (isolated, unit-testable aggregator).
       if (path === '/api/v1/health/pipeline') {
-        const read = async <T>(sql: string): Promise<T | null> => {
-          try {
-            return await env.DB.prepare(sql).first<T>();
-          } catch {
-            return null;
-          }
-        };
-        const [cve, openssf, ioc, detection, telegram] = await Promise.all([
-          read<{ last_at: string | null }>(
-            `SELECT MAX(updated_at) AS last_at FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
-          ),
-          read<{ last_at: string | null; total: number }>(
-            `SELECT MAX(published_at) AS last_at, COUNT(*) AS total FROM malware_reports WHERE source = 'openssf-osv'`,
-          ),
-          read<{ last_at: string | null; total: number }>(
-            `SELECT MAX(updated_at) AS last_at, COUNT(*) AS total FROM iocs WHERE status = 'ACTIVE'`,
-          ),
-          read<{ last_at: string | null; total: number }>(
-            `SELECT MAX(synced_at) AS last_at, COUNT(*) AS total FROM detection_rules`,
-          ),
-          read<{ dispatched_at: string | null; status: string | null }>(
-            `SELECT dispatched_at, status FROM telegram_dispatches ORDER BY dispatched_at DESC LIMIT 1`,
-          ),
-        ]);
-        const stages = {
-          cve_ingest: { last_at: cve?.last_at ?? null },
-          openssf_malware_ingest: { last_at: openssf?.last_at ?? null, total: Number(openssf?.total ?? 0) || 0 },
-          ioc_ingest: { last_at: ioc?.last_at ?? null, active_total: Number(ioc?.total ?? 0) || 0 },
-          detection_sync: { last_at: detection?.last_at ?? null, rules: Number(detection?.total ?? 0) || 0 },
-          telegram_dispatch: {
-            last_at: telegram?.dispatched_at ?? null,
-            status: telegram?.status ?? null,
-          },
-        };
-        // PHASE 16D — honest DATA-QUALITY metrics, not just freshness. Every
-        // query is a bounded aggregate over indexed columns; the whole document
-        // is edge-cached, so a status badge never becomes a D1 row-read bill.
-        const [qualityRow, kevRow, enrichmentRow, tierRow] = await Promise.all([
-          read<{ authoritative_total: number | null; latest_real_modified_at: string | null }>(
-            `SELECT COUNT(*) AS authoritative_total,
-                    MAX(COALESCE(NULLIF(TRIM(modified_at), ''), NULLIF(TRIM(published_at), ''))) AS latest_real_modified_at
-               FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
-          ),
-          read<{ kev_total: number | null; kev_missing_cvss: number | null }>(
-            `SELECT COUNT(*) AS kev_total,
-                    SUM(CASE WHEN cvss_score IS NULL THEN 1 ELSE 0 END) AS kev_missing_cvss
-               FROM vulnerabilities WHERE is_exploited_in_wild = 1`,
-          ),
-          read<{ total: number | null; missing_cwe: number | null; missing_versions: number | null }>(
-            `SELECT COUNT(*) AS total,
-                    SUM(CASE WHEN COALESCE(TRIM(cwe_ids_json), '', '[]') IN ('', '[]') THEN 1 ELSE 0 END) AS missing_cwe,
-                    SUM(CASE WHEN COALESCE(TRIM(affected_versions_json), '', '[]') IN ('', '[]')
-                              AND COALESCE(TRIM(fixed_versions_json), '', '[]') IN ('', '[]') THEN 1 ELSE 0 END) AS missing_versions
-               FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
-          ),
-          read<{ tier1: number | null; tier2: number | null }>(
-            `SELECT SUM(CASE WHEN index_tier = 1 THEN 1 ELSE 0 END) AS tier1,
-                    SUM(CASE WHEN COALESCE(index_tier, 2) <> 1 THEN 1 ELSE 0 END) AS tier2
-               FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
-          ),
-        ]);
-        const authoritativeTotal = Number(qualityRow?.authoritative_total ?? 0) || 0;
-        const kevTotal = Number(kevRow?.kev_total ?? 0) || 0;
-        const kevMissingCvss = Number(kevRow?.kev_missing_cvss ?? 0) || 0;
-        const missingCwe = Number(enrichmentRow?.missing_cwe ?? 0) || 0;
-        const missingVersions = Number(enrichmentRow?.missing_versions ?? 0) || 0;
-        const pct = (part: number, total: number): number =>
-          total <= 0 ? 0 : Math.round((part / total) * 1000) / 10;
-        const latestRealModifiedAt = qualityRow?.latest_real_modified_at ?? null;
-        const staleCutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
-        const latestMs = latestRealModifiedAt ? Date.parse(latestRealModifiedAt) : NaN;
-        const qualityStatus = !Number.isFinite(latestMs) || latestMs < staleCutoff
-          ? 'STALE'
-          : pct(kevMissingCvss, kevTotal) > 50 || pct(missingCwe, authoritativeTotal) > 50
-            ? 'DEGRADED_ENRICHMENT'
-            : 'HEALTHY';
-        const quality = {
-          authoritative_total: authoritativeTotal,
-          kev_total: kevTotal,
-          kev_missing_cvss: kevMissingCvss,
-          kev_missing_cvss_pct: pct(kevMissingCvss, kevTotal),
-          missing_cwe_pct: pct(missingCwe, authoritativeTotal),
-          missing_versions_pct: pct(missingVersions, authoritativeTotal),
-          tier1_indexed_count: Number(tierRow?.tier1 ?? 0) || 0,
-          tier2_stub_count: Number(tierRow?.tier2 ?? 0) || 0,
-          latest_real_modified_at: latestRealModifiedAt,
-          quality_status: qualityStatus,
-        };
-        const timestamps = Object.values(stages).map((stage) => stage.last_at);
-        const newest = timestamps
-          .filter((value): value is string => typeof value === 'string' && value.length > 0)
-          .sort()
-          .pop() ?? null;
-        const body = JSON.stringify({
-          status: 'SUCCESS',
-          data: {
-            healthy: Object.values(stages).every((stage) => stage.last_at !== null),
-            last_verified_at: newest,
-            generated_at: new Date().toISOString(),
-            ...stages,
-            quality,
-          },
-        });
-        return new Response(body, {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-            // PHASE 16D — a 15-minute status badge. The edge cache also holds
-            // this path for PUBLIC_EDGE_CACHE_TTL_SECONDS, so repeated badge
-            // reads cost zero D1 reads.
-            'cache-control': 'public, max-age=900, s-maxage=900',
-          },
-        });
+        return handlePipelineHealth(env);
       }
 
       if (path === '/api/v1/health') {

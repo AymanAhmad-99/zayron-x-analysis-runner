@@ -13,9 +13,45 @@
  * never abort an ingest pass.
  */
 
+import { VULN_INDEX_TIER_UPDATE_SQL } from '../../../packages/intelligence/src/vulnerability/indexTierSql';
+
 const CVE_ID_RE = /^CVE-\d{4}-\d{4,19}$/;
 
-/** Recomputes every flag for one row. `?1` = cve_id. */
+export { VULN_INDEX_TIER_UPDATE_SQL };
+
+/** Statement 1 of the two-step batch: materializes cross-table evidence flags. `?1` = cve_id. */
+export const VULN_EVIDENCE_FLAGS_SQL = `
+UPDATE vulnerabilities SET
+  has_poc = CASE
+    WHEN EXISTS (SELECT 1 FROM cve_pocs p WHERE p.cve_id = vulnerabilities.cve_id) THEN 1 ELSE 0 END,
+  has_detection_rule = CASE
+    WHEN EXISTS (
+      SELECT 1 FROM detection_rules d
+       WHERE d.kind = 'cve' AND d.match_key = vulnerabilities.cve_id
+    ) THEN 1 ELSE 0 END,
+  has_actor_link = CASE
+    WHEN EXISTS (
+      SELECT 1 FROM threat_actors a
+       WHERE EXISTS (
+         SELECT 1 FROM json_each(a.cves_json)
+          WHERE UPPER(json_each.value) = UPPER(vulnerabilities.cve_id)
+       )
+    ) THEN 1 ELSE 0 END,
+  has_news_link = CASE
+    WHEN EXISTS (
+      SELECT 1
+        FROM entity_mentions m
+        JOIN news_articles n ON n.id = m.news_id AND n.status = 'PUBLISHED'
+       WHERE m.entity_type = 'cve'
+         AND UPPER(m.entity_slug) = UPPER(vulnerabilities.cve_id)
+    ) THEN 1 ELSE 0 END
+WHERE cve_id = ?1`;
+
+/**
+ * Single-statement recompute of every flag for one row (`?1` = cve_id).
+ * Evaluates live `EXISTS(...)` predicates inside `index_tier` so SQLite's
+ * pre-update RHS semantics never read stale `has_poc`/`has_detection_rule`/`has_news_link`.
+ */
 export const VULN_FLAGS_REFRESH_SQL = `
 UPDATE vulnerabilities SET
   has_poc = CASE
@@ -53,16 +89,29 @@ UPDATE vulnerabilities SET
         + (CASE WHEN COALESCE(TRIM(affected_versions_json), '', '[]') NOT IN ('', '[]')
                  OR COALESCE(TRIM(fixed_versions_json), '', '[]') NOT IN ('', '[]') THEN 1 ELSE 0 END)
         + (CASE WHEN COALESCE(TRIM(strategic_brief_json), '') <> '' THEN 1 ELSE 0 END)
-        + (CASE WHEN has_poc = 1 THEN 1 ELSE 0 END)
-        + (CASE WHEN has_detection_rule = 1 THEN 1 ELSE 0 END)
-        + (CASE WHEN has_news_link = 1 THEN 1 ELSE 0 END)
+        + (CASE WHEN EXISTS (SELECT 1 FROM cve_pocs p WHERE p.cve_id = vulnerabilities.cve_id) THEN 1 ELSE 0 END)
+        + (CASE WHEN EXISTS (
+                   SELECT 1 FROM detection_rules d
+                    WHERE d.kind = 'cve' AND d.match_key = vulnerabilities.cve_id
+                 ) THEN 1 ELSE 0 END)
+        + (CASE WHEN EXISTS (
+                   SELECT 1
+                     FROM entity_mentions m
+                     JOIN news_articles n ON n.id = m.news_id AND n.status = 'PUBLISHED'
+                    WHERE m.entity_type = 'cve'
+                      AND UPPER(m.entity_slug) = UPPER(vulnerabilities.cve_id)
+                 ) THEN 1 ELSE 0 END)
         + (CASE WHEN is_exploited_in_wild = 1
                  AND COALESCE(TRIM(references_json), '', '[]') NOT IN ('', '[]') THEN 1 ELSE 0 END)
       ) >= 2
     THEN 1 ELSE 2 END
 WHERE cve_id = ?1`;
 
-/** Bounded refresh of the rows touched by ONE ingest pass. */
+/**
+ * Bounded two-statement batch refresh of the rows touched by ONE ingest pass:
+ * 1) materialize cross-table evidence flags (`VULN_EVIDENCE_FLAGS_SQL`),
+ * 2) compute `index_tier` from the updated flags (`VULN_INDEX_TIER_UPDATE_SQL`).
+ */
 export async function refreshVulnFlags(
   db: Pick<D1Database, "prepare" | "batch">,
   cveIds: Iterable<unknown>,
@@ -79,7 +128,12 @@ export async function refreshVulnFlags(
   }
   if (unique.length === 0) return 0;
   try {
-    await db.batch(unique.map((cve) => db.prepare(VULN_FLAGS_REFRESH_SQL).bind(cve)));
+    await db.batch(
+      unique.flatMap((cve) => [
+        db.prepare(VULN_EVIDENCE_FLAGS_SQL).bind(cve),
+        db.prepare(VULN_INDEX_TIER_UPDATE_SQL).bind(cve),
+      ]),
+    );
     return unique.length;
   } catch {
     return 0;

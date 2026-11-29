@@ -215,15 +215,17 @@ export async function runPocSync(
     }
   }
 
-  if (env?.INDEXNOW_KEY && summary.pocs_written > 0 && summary.cvss.length > 0) {
-    // PHASE 16C — materialize `has_poc`/`index_tier` for the CVEs this pass
-    // touched, so the list no longer probes `cve_pocs` per row.
+  if (summary.pocs_written > 0 && summary.cvss.length > 0) {
+    // PHASE 16D.1 — materialize `has_poc`/`index_tier` whenever PoCs land,
+    // regardless of whether IndexNow is configured.
     await refreshVulnFlags(env.DB, summary.cvss);
-    await pingIndexNow(
-      buildIndexNowUrls({ cveIds: summary.cvss, includeExploitsHub: true }),
-      env.INDEXNOW_KEY,
-      { fetchImpl: fetchFn },
-    ).catch(() => undefined);
+    if (env?.INDEXNOW_KEY) {
+      await pingIndexNow(
+        buildIndexNowUrls({ cveIds: summary.cvss, includeExploitsHub: true }),
+        env.INDEXNOW_KEY,
+        { fetchImpl: fetchFn },
+      ).catch(() => undefined);
+    }
   }
 
   return summary;

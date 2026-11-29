@@ -48,6 +48,24 @@ function blob(value: unknown, max = 96): string {
   return text.length <= max ? text : text.slice(0, max);
 }
 
+/**
+ * PHASE 16D.1 — Normalize dynamic API paths to bounded route templates so
+ * Workers Analytics Engine `indexes[0]` and `blobs[1]` stay low-cardinality.
+ */
+export function normalizeMetricRoute(pathname: string): string {
+  const clean = String(pathname ?? "/").split("?")[0].replace(/\/+$/, "") || "/";
+  return clean
+    .replace(/\/CVE-\d{4}-\d{4,19}\b/gi, "/:cve")
+    .replace(/\/(?:[a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/gi, "/:hash")
+    .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "/:uuid")
+    .replace(
+      /\/(intelligence|iocs|actors|threat-actors|campaigns|news|malware)\/(?!:cve\b|:hash\b|:uuid\b|trends\b|summary\b|stats\b|feed\b|edl\b|check\b|lookup\b|search\b|recent\b|latest\b|export\b|bulk\b|health\b|rss\.xml\b)[^/]+$/gi,
+      "/$1/:slug",
+    )
+    .replace(/\/(vulnerabilities)\/(?!trends\b|rss\.xml\b)[^/]+$/gi, "/$1/:cve")
+    .slice(0, 96);
+}
+
 function finite(value: unknown): number {
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : 0;
@@ -64,11 +82,12 @@ export function recordMetricPoint(
   try {
     if (!dataset || typeof dataset.writeDataPoint !== "function" || !point) return false;
     if (point.kind === "api_request") {
+      const normalizedRoute = blob(normalizeMetricRoute(point.route));
       dataset.writeDataPoint({
-        indexes: [blob(point.route)],
+        indexes: [normalizedRoute],
         blobs: [
           "api_request",
-          blob(point.route),
+          normalizedRoute,
           blob(point.cache_status, 12),
           blob(point.status_code, 12),
         ],

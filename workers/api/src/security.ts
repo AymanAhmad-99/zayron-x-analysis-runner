@@ -907,7 +907,7 @@ export function clientIdentity(headers: Headers): string {
 
 // ── Request Boundary ────────────────────────────────────────────────────
 
-import { recordMetricPoint, type AnalyticsEngineDatasetLike } from "@zayron/intelligence";
+import { normalizeMetricRoute, recordMetricPoint, type AnalyticsEngineDatasetLike } from "@zayron/intelligence";
 
 export interface BoundaryEnv extends SecurityEnv {
   LEGACY_FREEZE?: string;
@@ -1217,7 +1217,7 @@ export async function withSecurityBoundary(
   if (url.pathname.startsWith("/api/v1/")) {
     recordMetricPoint(env.METRICS, {
       kind: "api_request",
-      route: url.pathname,
+      route: normalizeMetricRoute(url.pathname),
       cache_status: (response.headers.get(EDGE_CACHE_STATUS_HEADER) as "HIT" | "MISS" | "BYPASS") || "BYPASS",
       status_code: response.status,
       duration_ms: Date.now() - startedAt,

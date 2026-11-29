@@ -374,11 +374,16 @@ describe("PHASE 16C — web SSR cache policy", () => {
     expect(isPublicVulnerabilityPath("/intelligence/vulnerabilitiesx")).toBe(false);
   });
 
-  test("next.config wires the policy onto both public vulnerability routes", () => {
+  test("next.config defers vulnerability HTML Cache-Control to the status-aware runtime policy", () => {
     const config = readFileSync("apps/web/next.config.ts", "utf8");
-    expect(config).toContain('source: "/intelligence/vulnerabilities"');
-    expect(config).toContain('source: "/intelligence/vulnerabilities/:path*"');
-    expect(config).toContain("PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL");
+    expect(config).not.toContain('source: "/intelligence/vulnerabilities"');
+    expect(config).not.toContain('source: "/intelligence/vulnerabilities/:path*"');
+    expect(config).not.toContain("PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL");
+    const worker = readFileSync("apps/web/worker.ts", "utf8");
+    expect(worker).toContain("applyVulnerabilityHtmlCachePolicy");
+    const policy = readFileSync("apps/web/app/lib/ssrCachePolicy.ts", "utf8");
+    expect(policy).toContain("vulnerabilityHtmlCacheControl");
+    expect(policy).toContain("isPublicVulnerabilityPath");
   });
 });
 

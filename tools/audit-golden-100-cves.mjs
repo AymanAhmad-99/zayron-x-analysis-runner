@@ -232,15 +232,25 @@ export function evaluateRecord(record) {
 export function scoreRecords(records) {
   const results = [];
   let passed = 0;
+  let hardFailed = 0;
   for (const record of records) {
     const { gates, failures } = evaluateRecord(record);
     const gatePasses = Object.values(gates).filter(Boolean).length;
     passed += gatePasses;
+    if (!gates.date || !gates.severity) {
+      hardFailed += 1;
+    }
     results.push({ cve_id: record.cve_id, gates, failures });
   }
   const maxPoints = records.length * 5;
   const score = maxPoints === 0 ? 0 : Math.round((passed / maxPoints) * 10000) / 100;
-  return { score, results, total: records.length, failed: results.filter((r) => r.failures.length > 0).length };
+  return {
+    score,
+    results,
+    total: records.length,
+    failed: results.filter((r) => r.failures.length > 0).length,
+    hard_failed: hardFailed,
+  };
 }
 
 // ── deterministic fixture ────────────────────────────────────────────────
@@ -316,8 +326,87 @@ export function buildFixture() {
 
 // ── live mode ───────────────────────────────────────────────────────────
 
-function mapApiRecord(row) {
+function parseJsonArrayField(arrayVal, jsonVal) {
+  if (Array.isArray(arrayVal)) return arrayVal;
+  if (typeof jsonVal === "string" && jsonVal.trim()) {
+    try {
+      const parsed = JSON.parse(jsonVal);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/** Extract robots, canonical, and TechArticle JSON-LD dates from live SSR HTML. */
+export function parseSsrHtmlSignals(html) {
+  const body = String(html ?? "");
+  const robotsMatch =
+    /<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*\bcontent\s*=\s*["']([^"']+)["'][^>]*>/i.exec(body) ||
+    /<meta\b[^>]*\bcontent\s*=\s*["']([^"']+)["'][^>]*\bname\s*=\s*["']robots["'][^>]*>/i.exec(body);
+  const canonicalMatch =
+    /<link\b[^>]*\brel\s*=\s*["']canonical["'][^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/i.exec(body) ||
+    /<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*\brel\s*=\s*["']canonical["'][^>]*>/i.exec(body);
+
+  let datePublished = "";
+  let dateModified = "";
+  const ldRegex = /<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  for (const match of body.matchAll(ldRegex)) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      const items = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.["@graph"])
+          ? parsed["@graph"]
+          : [parsed];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const types = Array.isArray(item["@type"]) ? item["@type"] : [item["@type"]];
+        if (types.includes("TechArticle") || types.includes("Article")) {
+          if (!datePublished && typeof item.datePublished === "string") datePublished = item.datePublished;
+          if (!dateModified && typeof item.dateModified === "string") dateModified = item.dateModified;
+        }
+      }
+    } catch {
+      // Ignore unrelated malformed JSON-LD blocks during inspection.
+    }
+  }
+
+  return {
+    robots: robotsMatch ? robotsMatch[1].trim() : "",
+    canonical_url: canonicalMatch ? canonicalMatch[1].trim() : "",
+    jsonld: {
+      datePublished,
+      dateModified,
+    },
+  };
+}
+
+export function extractSitemapCves(xml) {
+  const set = new Set();
+  for (const match of String(xml ?? "").matchAll(/\/intelligence\/vulnerabilities\/(CVE-\d{4}-\d{4,19})\b/gi)) {
+    set.add(match[1].toUpperCase());
+  }
+  return set;
+}
+
+export function mapApiRecord(row, extras = {}) {
   const cve = text(row.cve_id).toUpperCase();
+  const cweIds = parseJsonArrayField(row.cwe_ids, row.cwe_ids_json);
+  const affectedVersions = parseJsonArrayField(row.affected_versions, row.affected_versions_json);
+  const fixedVersions = parseJsonArrayField(row.fixed_versions, row.fixed_versions_json);
+  const references = parseJsonArrayField(row.references, row.references_json);
+  const contributingSources = parseJsonArrayField(row.contributing_sources, row.contributing_sources_json);
+  const hasBrief = Boolean(
+    row.strategic_brief ||
+      text(row.strategic_brief_version) ||
+      text(row.strategic_brief_json),
+  );
+  const tier = Number(row.index_tier);
+  const ssr = extras.ssrSignals || null;
+  const sitemapSet = extras.sitemapSet || null;
+
   return {
     cve_id: cve,
     title: row.title,
@@ -327,40 +416,101 @@ function mapApiRecord(row) {
     provenance_state: row.provenance_state,
     cvss_score: row.cvss_score,
     severity: row.severity,
-    operational_priority: Number(row.is_exploited_in_wild) === 1 ? "P0" : undefined,
-    cwe_ids: asArray(row.cwe_ids),
-    affected_versions: asArray(row.affected_versions),
-    fixed_versions: asArray(row.fixed_versions),
-    references: asArray(row.references),
+    operational_priority:
+      text(row.priority) ||
+      text(row.operational_priority) ||
+      (Number(row.is_exploited_in_wild) === 1 ? "P0" : undefined),
+    cwe_ids: cweIds,
+    affected_versions: affectedVersions,
+    fixed_versions: fixedVersions,
+    references,
     is_exploited_in_wild: row.is_exploited_in_wild,
+    kev_date_added: row.kev_date_added ?? null,
     published_at: row.published_at,
     modified_at: row.modified_at,
     updated_at: row.updated_at,
-    strategic_brief: Boolean(row.strategic_brief_version),
+    strategic_brief: hasBrief,
     has_poc: row.has_poc,
     has_detection_rule: row.has_detection_rule,
     has_news_link: row.has_news_link,
-    index_tier: row.index_tier,
-    contributing_sources: asArray(row.contributing_sources),
-    confidence: row.confidence,
+    index_tier: tier,
+    contributing_sources: contributingSources,
+    confidence:
+      typeof row.completeness_confidence === "number"
+        ? row.completeness_confidence
+        : row.confidence,
     jsonld: {
-      datePublished: row.published_at,
-      dateModified: text(row.modified_at) || text(row.published_at),
+      datePublished: ssr?.jsonld?.datePublished || row.published_at,
+      dateModified: ssr?.jsonld?.dateModified || text(row.modified_at) || text(row.published_at),
     },
-    robots: Number(row.index_tier) === 1 ? "index, follow" : "noindex, follow",
-    canonical_url: `https://zayron-x.co/intelligence/vulnerabilities/${cve}`,
-    sitemap_eligible: Number(row.index_tier) === 1,
+    robots: ssr?.robots || (tier === 1 ? "index, follow" : "noindex, follow"),
+    canonical_url: ssr?.canonical_url || `https://zayron-x.co/intelligence/vulnerabilities/${cve}`,
+    sitemap_eligible: sitemapSet ? sitemapSet.has(cve) : tier === 1,
     sitemap_lastmod: text(row.modified_at) || text(row.published_at),
   };
 }
 
-async function loadLive(apiBase) {
-  const url = `${apiBase.replace(/\/+$/, "")}/vulnerabilities?limit=100`;
-  const response = await fetch(url, { headers: { accept: "application/json" } });
-  if (!response.ok) throw new Error(`API returned HTTP ${response.status}`);
-  const payload = await response.json();
-  const rows = Array.isArray(payload?.data) ? payload.data : [];
-  return rows.slice(0, 100).map(mapApiRecord);
+async function mapConcurrent(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, Math.max(1, items.length)) }, () => worker()));
+  return results;
+}
+
+export async function loadLive(apiBase, options = {}) {
+  const fetchImpl = options.fetchFn ?? fetch;
+  const base = apiBase.replace(/\/+$/, "");
+  const listRes = await fetchImpl(`${base}/vulnerabilities?limit=100`, {
+    headers: { accept: "application/json" },
+  });
+  if (!listRes.ok) throw new Error(`API returned HTTP ${listRes.status}`);
+  const payload = await listRes.json();
+  const listRows = (Array.isArray(payload?.data) ? payload.data : []).slice(0, 100);
+
+  let sitemapSet = null;
+  const webBase = text(options.webBase).replace(/\/+$/, "");
+  if (webBase) {
+    const smRes = await fetchImpl(`${webBase}/sitemaps/vulnerabilities-1.xml`, {
+      headers: { accept: "application/xml, text/xml" },
+    }).catch(() => null);
+    if (smRes && smRes.ok) {
+      sitemapSet = extractSitemapCves(await smRes.text());
+    }
+  }
+
+  return mapConcurrent(listRows, 8, async (row) => {
+    const cve = text(row.cve_id || row.id).toUpperCase();
+    let merged = row;
+    if (cve) {
+      const detailRes = await fetchImpl(`${base}/vulnerabilities/${encodeURIComponent(cve)}`, {
+        headers: { accept: "application/json" },
+      }).catch(() => null);
+      if (detailRes && detailRes.ok) {
+        const detailPayload = await detailRes.json().catch(() => null);
+        if (detailPayload?.data && typeof detailPayload.data === "object") {
+          merged = { ...row, ...detailPayload.data };
+        }
+      }
+    }
+
+    let ssrSignals = null;
+    if (webBase && cve) {
+      const htmlRes = await fetchImpl(`${webBase}/intelligence/vulnerabilities/${encodeURIComponent(cve)}`, {
+        headers: { accept: "text/html" },
+      }).catch(() => null);
+      if (htmlRes && htmlRes.ok) {
+        ssrSignals = parseSsrHtmlSignals(await htmlRes.text());
+      }
+    }
+
+    return mapApiRecord(merged, { ssrSignals, sitemapSet });
+  });
 }
 
 // ── reporting ───────────────────────────────────────────────────────────
@@ -372,7 +522,8 @@ export function renderMarkdown(report) {
     `Generated: ${report.generated_at}`,
     `Mode: ${report.mode}`,
     `Score: **${report.score} / 100** (threshold ${report.min_score})`,
-    `Records: ${report.total} · failing: ${report.failed}`,
+    `Records: ${report.total} · failing: ${report.failed} · hard invariant failures (date/severity): ${report.hard_failed ?? 0}`,
+    `Verdict: **${report.ok ? "PASS" : "FAIL"}**`,
     "",
     "## Gate results",
     "",
@@ -393,13 +544,15 @@ function mark(value) {
 
 function parseArgs(argv) {
   const args = [...argv];
-  const options = { fixture: false, apiBase: "", minScore: 98, json: false, injectDefect: "" };
+  const options = { fixture: false, apiBase: "", webBase: "", minScore: 98, json: false, injectDefect: "" };
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === "--fixture") options.fixture = true;
     else if (arg === "--json") options.json = true;
     else if (arg === "--api-base") options.apiBase = args[++i] || "";
     else if (arg.startsWith("--api-base=")) options.apiBase = arg.split("=").slice(1).join("=");
+    else if (arg === "--web-base") options.webBase = args[++i] || "";
+    else if (arg.startsWith("--web-base=")) options.webBase = arg.split("=").slice(1).join("=");
     else if (arg === "--min-score") options.minScore = Number(args[++i]) || 98;
     else if (arg.startsWith("--min-score=")) options.minScore = Number(arg.split("=")[1]) || 98;
     else if (arg === "--inject-defect") options.injectDefect = String(args[++i] || "").toLowerCase();
@@ -429,13 +582,16 @@ export function applyDefect(records, defect) {
 
 export async function runAudit(options = {}) {
   const mode = options.apiBase ? "live" : "fixture";
-  const records = options.apiBase ? await loadLive(options.apiBase) : buildFixture();
+  const records = options.apiBase ? await loadLive(options.apiBase, options) : buildFixture();
   if (!options.apiBase && options.injectDefect) applyDefect(records, options.injectDefect);
   const scored = scoreRecords(records);
+  const minScore = Number(options.minScore ?? 98);
+  const ok = scored.score >= minScore && scored.hard_failed === 0;
   const report = {
     generated_at: new Date().toISOString(),
     mode,
-    min_score: Number(options.minScore ?? 98),
+    min_score: minScore,
+    ok,
     ...scored,
   };
   return report;
@@ -449,15 +605,14 @@ const isMain =
 if (isMain) {
   const options = parseArgs(process.argv.slice(2));
   if (!options.fixture && !options.apiBase) {
-    console.error("usage: audit-golden-100 --fixture | --api-base https://host/api/v1 [--min-score 98] [--json]");
+    console.error("usage: audit-golden-100 --fixture | --api-base https://host/api/v1 [--web-base https://host] [--min-score 98] [--json]");
     process.exit(2);
   }
-  if (!options.fixture && !options.apiBase) options.fixture = true;
   runAudit(options)
     .then((report) => {
       const output = options.json ? JSON.stringify(report, null, 2) : renderMarkdown(report);
       process.stdout.write(`${output}\n`);
-      process.exit(report.score >= report.min_score ? 0 : 1);
+      process.exit(report.ok ? 0 : 1);
     })
     .catch((error) => {
       console.error(`[audit:golden-100] FAILED: ${error?.message || error}`);

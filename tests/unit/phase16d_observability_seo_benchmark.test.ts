@@ -7,11 +7,27 @@
 
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { VULN_FLAGS_REFRESH_SQL } from "../../workers/ingest/src/vulnFlags";
+import {
+  refreshVulnFlags,
+  VULN_EVIDENCE_FLAGS_SQL,
+  VULN_FLAGS_REFRESH_SQL,
+  VULN_INDEX_TIER_UPDATE_SQL,
+} from "../../workers/ingest/src/vulnFlags";
+import {
+  loadSyndicationCandidates,
+  SELECT_SYNDICATION_HIGH_EPSS_SQL,
+  SELECT_SYNDICATION_KEV_SQL,
+} from "../../workers/syndicate/src/signalGate";
+import { buildPipelineHealthPayload } from "../../workers/api/src/pipelineHealth";
+import { checkEnvIsolation } from "../../tools/check-env-isolation.mjs";
+import { loadLive, scoreRecords } from "../../tools/audit-golden-100-cves.mjs";
 import { curatedVulnerabilitySitemapWhere, sitemapRowsQuery } from "../../workers/api/src/sitemap";
 import {
+  normalizeMetricRoute,
   recordMetricPoint,
   structuredLog,
   type AnalyticsEngineDatasetLike,
@@ -32,6 +48,8 @@ import {
   RSS_CACHE_CONTROL,
 } from "../../apps/web/app/lib/cveRss";
 import {
+  applyVulnerabilityHtmlCachePolicy,
+  PRIVATE_HTML_CACHE_CONTROL,
   PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL,
   vulnerabilityHtmlCacheControl,
 } from "../../apps/web/app/lib/ssrCachePolicy";
@@ -274,15 +292,382 @@ describe("PHASE 16D golden benchmark CLI", () => {
     expect(report.min_score).toBe(98);
   });
 
-  test("injected date spoof exits 1", () => {
-    const run = runCli(["--fixture", "--min-score", "100", "--inject-defect", "date", "--json"]);
+  test("injected date spoof exits 1 even under default --min-score 98", () => {
+    const run = runCli(["--fixture", "--inject-defect", "date", "--json"]);
     expect(run.status).toBe(1);
-    expect(JSON.parse(run.stdout).score).toBeLessThan(100);
+    const report = JSON.parse(run.stdout);
+    expect(report.hard_failed).toBe(1);
+    expect(report.ok).toBe(false);
+    expect(report.score).toBeLessThan(100);
   });
 
-  test("injected severity inflation exits 1", () => {
-    const run = runCli(["--fixture", "--min-score", "100", "--inject-defect", "severity", "--json"]);
+  test("injected severity inflation exits 1 even under default --min-score 98", () => {
+    const run = runCli(["--fixture", "--inject-defect", "severity", "--json"]);
     expect(run.status).toBe(1);
-    expect(JSON.parse(run.stdout).score).toBeLessThan(100);
+    const report = JSON.parse(run.stdout);
+    expect(report.hard_failed).toBe(1);
+    expect(report.ok).toBe(false);
+    expect(report.score).toBeLessThan(100);
+  });
+});
+
+/* ── 7. Phase 16D.1 remediation regression suite ─────────────────────────── */
+
+function sqliteAsD1(db: Database, failingSqlSubstrings: string[] = []) {
+  const makeStmt = (sql: string, params: unknown[] = []) => {
+    const shouldFail = () => failingSqlSubstrings.some((needle) => sql.includes(needle));
+    return {
+      bind(...nextParams: unknown[]) {
+        return makeStmt(sql, nextParams);
+      },
+      async first<T = unknown>() {
+        if (shouldFail()) throw new Error(`Injected D1 failure for ${sql.slice(0, 40)}`);
+        return (db.prepare(sql).get(...params) as T | undefined) ?? null;
+      },
+      async all<T = unknown>() {
+        if (shouldFail()) throw new Error(`Injected D1 failure for ${sql.slice(0, 40)}`);
+        return { results: db.prepare(sql).all(...params) as T[] };
+      },
+      async run() {
+        if (shouldFail()) throw new Error(`Injected D1 failure for ${sql.slice(0, 40)}`);
+        db.prepare(sql).run(...params);
+        return { success: true, meta: {} };
+      },
+      __sql: sql,
+      __params: params,
+    };
+  };
+  return {
+    prepare: (sql: string) => makeStmt(sql),
+    async batch(stmts: Array<{ run(): Promise<unknown> }>) {
+      const out = [];
+      for (const stmt of stmts) {
+        out.push(await stmt.run());
+      }
+      return out;
+    },
+  };
+}
+
+describe("PHASE 16D.1 remediation contracts", () => {
+  test("refreshVulnFlags two-statement batch promotes Tier 2 -> Tier 1 on FIRST pass when a PoC lands", async () => {
+    const db = tierDb();
+    db.prepare(insert).run(
+      "c5",
+      "CVE-2026-1005",
+      "AUTHORITATIVE_VERIFIED",
+      "Remote code execution.",
+      "Cisco",
+      9.1,
+      "[]",
+      "[]",
+      "[]",
+      null,
+      "[]",
+      0,
+      2,
+    );
+    db.prepare("INSERT INTO cve_pocs (cve_id) VALUES (?)").run("CVE-2026-1005");
+
+    expect(VULN_EVIDENCE_FLAGS_SQL).toContain("has_poc");
+    expect(VULN_INDEX_TIER_UPDATE_SQL).toContain("index_tier");
+    const count = await refreshVulnFlags(sqliteAsD1(db) as unknown as D1Database, ["CVE-2026-1005"]);
+    expect(count).toBe(1);
+
+    const row = db
+      .prepare("SELECT has_poc, index_tier FROM vulnerabilities WHERE cve_id = ?")
+      .get("CVE-2026-1005") as { has_poc: number; index_tier: number };
+    expect(row).toEqual({ has_poc: 1, index_tier: 1 });
+  });
+
+  test("pocSync decouples refreshVulnFlags from INDEXNOW_KEY and strategicRunner triggers tier update", () => {
+    const db = tierDb();
+    db.prepare(insert).run(
+      "c6",
+      "CVE-2026-1006",
+      "AUTHORITATIVE_VERIFIED",
+      "Privilege escalation.",
+      "Microsoft",
+      8.1,
+      "[]",
+      "[]",
+      "[]",
+      JSON.stringify({ executive_verdict: "Critical patch needed" }),
+      "[]",
+      0,
+      2,
+    );
+    db.prepare(VULN_INDEX_TIER_UPDATE_SQL).run("CVE-2026-1006");
+    const row = db
+      .prepare("SELECT index_tier FROM vulnerabilities WHERE cve_id = ?")
+      .get("CVE-2026-1006") as { index_tier: number };
+    expect(row.index_tier).toBe(1);
+
+    const pocSync = readFileSync("workers/ingest/src/pocSync.ts", "utf8");
+    const refreshPos = pocSync.indexOf("await refreshVulnFlags(env.DB, summary.cvss)");
+    const keyPos = pocSync.indexOf("if (env?.INDEXNOW_KEY)");
+    expect(refreshPos).toBeGreaterThan(-1);
+    expect(keyPos).toBeGreaterThan(refreshPos);
+
+    const runner = readFileSync("packages/intelligence/src/vulnerability/strategicRunner.ts", "utf8");
+    expect(runner).toContain("VULN_INDEX_TIER_UPDATE_SQL");
+  });
+
+  test("runtime Cache-Control wrapper protects 503s and rss.xml while caching 200 GET HTML", () => {
+    const html200 = new Response("<html>ok</html>", {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store, must-revalidate" },
+    });
+    const detailGet = applyVulnerabilityHtmlCachePolicy(
+      new Request("https://zayron-x.co/intelligence/vulnerabilities/CVE-2026-1002"),
+      html200,
+    );
+    expect(detailGet.headers.get("Cache-Control")).toBe(PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL);
+
+    const err503 = applyVulnerabilityHtmlCachePolicy(
+      new Request("https://zayron-x.co/intelligence/vulnerabilities/CVE-2026-1002"),
+      new Response("Service Unavailable", { status: 503, headers: { "Content-Type": "text/html" } }),
+    );
+    expect(err503.headers.get("Cache-Control")).toBe(PRIVATE_HTML_CACHE_CONTROL);
+
+    const rssOk = applyVulnerabilityHtmlCachePolicy(
+      new Request("https://zayron-x.co/intelligence/vulnerabilities/rss.xml"),
+      new Response("<rss/>", {
+        status: 200,
+        headers: { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": RSS_CACHE_CONTROL },
+      }),
+    );
+    expect(rssOk.headers.get("Cache-Control")).toBe(RSS_CACHE_CONTROL);
+
+    const rss503 = applyVulnerabilityHtmlCachePolicy(
+      new Request("https://zayron-x.co/intelligence/vulnerabilities/rss.xml"),
+      new Response("unavailable", {
+        status: 503,
+        headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" },
+      }),
+    );
+    expect(rss503.headers.get("Cache-Control")).toBe("no-store");
+
+    const filtered = applyVulnerabilityHtmlCachePolicy(
+      new Request("https://zayron-x.co/intelligence/vulnerabilities?q=cisco"),
+      new Response("<html/>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    );
+    expect(filtered.headers.get("Cache-Control")).toBe(PRIVATE_HTML_CACHE_CONTROL);
+
+    const authed = applyVulnerabilityHtmlCachePolicy(
+      new Request("https://zayron-x.co/intelligence/vulnerabilities/CVE-2026-1002", {
+        headers: { cookie: "session=abc" },
+      }),
+      new Response("<html/>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    );
+    expect(authed.headers.get("Cache-Control")).toBe(PRIVATE_HTML_CACHE_CONTROL);
+  });
+
+  test("social syndication queries and loader strictly block Tier-2 CVE stubs", async () => {
+    expect(SELECT_SYNDICATION_KEV_SQL).toContain("AND index_tier = 1");
+    expect(SELECT_SYNDICATION_HIGH_EPSS_SQL).toContain("AND index_tier = 1");
+
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE news_articles (
+        slug TEXT, title TEXT, summary TEXT, verdict TEXT, category TEXT, severity TEXT, status TEXT, published_at TEXT
+      );
+      CREATE TABLE vulnerabilities (
+        cve_id TEXT, title TEXT, description TEXT, cvss_score REAL, epss_score REAL,
+        affected_vendor TEXT, affected_product TEXT, is_exploited_in_wild INTEGER,
+        kev_due_date TEXT, severity TEXT, published_at TEXT, modified_at TEXT,
+        provenance_state TEXT, index_tier INTEGER
+      );
+    `);
+    db.prepare(`INSERT INTO vulnerabilities VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "CVE-2026-9001", "Tier 1 KEV", "Verified RCE.", 9.8, 0.9, "Cisco", "IOS XE", 1, "2026-03-01",
+      "CRITICAL", "2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z", "AUTHORITATIVE_VERIFIED", 1,
+    );
+    db.prepare(`INSERT INTO vulnerabilities VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      "CVE-2026-9002", "Tier 2 KEV Stub", "Incomplete stub.", 9.8, 0.95, "Cisco", "IOS XE", 1, "2026-03-01",
+      "CRITICAL", "2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z", "AUTHORITATIVE_VERIFIED", 2,
+    );
+
+    const result = await loadSyndicationCandidates(
+      sqliteAsD1(db) as unknown as D1Database,
+      "https://zayron-x.co",
+    );
+    expect(result.source).toBe("d1");
+    expect(result.candidates.map((c) => c.itemId)).toEqual(["cve:CVE-2026-9001"]);
+  });
+
+  test("/api/v1/health/pipeline telemetry filters KEV provenance, renames tier1_eligible_count, and degrades on SQL error", async () => {
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE vulnerabilities (
+        cve_id TEXT, provenance_state TEXT, cvss_score REAL, is_exploited_in_wild INTEGER,
+        cwe_ids_json TEXT, affected_versions_json TEXT, fixed_versions_json TEXT,
+        index_tier INTEGER, published_at TEXT, modified_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE malware_reports (source TEXT, published_at TEXT);
+      CREATE TABLE iocs (status TEXT, updated_at TEXT);
+      CREATE TABLE detection_rules (kind TEXT, synced_at TEXT);
+      CREATE TABLE telegram_dispatches (dispatched_at TEXT, status TEXT);
+    `);
+    const nowIso = "2026-11-28T00:00:00Z";
+    db.prepare("INSERT INTO malware_reports VALUES ('openssf-osv', ?)").run(nowIso);
+    db.prepare("INSERT INTO iocs VALUES ('ACTIVE', ?)").run(nowIso);
+    db.prepare("INSERT INTO detection_rules VALUES ('cve', ?)").run(nowIso);
+    db.prepare("INSERT INTO telegram_dispatches VALUES (?, 'SENT')").run(nowIso);
+    db.prepare("INSERT INTO vulnerabilities VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
+      "CVE-2026-1", "AUTHORITATIVE_VERIFIED", 9.8, 1, '["CWE-78"]', '["1.0"]', '["1.1"]', 1, nowIso, nowIso, nowIso,
+    );
+    db.prepare("INSERT INTO vulnerabilities VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
+      "CVE-2026-2", "SYNTHETIC_UNVERIFIED", null, 1, "[]", "[]", "[]", 2, nowIso, nowIso, nowIso,
+    );
+
+    const fixedNow = Date.parse("2026-11-29T00:00:00Z");
+    const okPayload = await buildPipelineHealthPayload(
+      { DB: sqliteAsD1(db), METRICS: { writeDataPoint: () => {} } },
+      fixedNow,
+    );
+    expect(okPayload.data.quality.quality_status).toBe("HEALTHY");
+    expect(okPayload.data.quality.kev_total).toBe(1);
+    expect(okPayload.data.quality.tier1_eligible_count).toBe(1);
+    expect((okPayload.data.quality as Record<string, unknown>).tier1_indexed_count).toBeUndefined();
+    expect(okPayload.data.quality.observability_metrics_bound).toBe(true);
+    expect(okPayload.data.quality.telemetry_errors).toEqual([]);
+
+    const brokenPayload = await buildPipelineHealthPayload(
+      { DB: sqliteAsD1(db, ["cwe_ids_json"]) },
+      fixedNow,
+    );
+    expect(brokenPayload.data.quality.quality_status).toBe("DEGRADED_TELEMETRY");
+    expect(brokenPayload.data.quality.observability_metrics_bound).toBe(false);
+    expect(brokenPayload.data.quality.telemetry_errors.length).toBeGreaterThan(0);
+    expect(brokenPayload.data.healthy).toBe(false);
+  });
+
+  test("WAE normalizes dynamic routes and check-env-isolation flags prod WAE or tail bindings in preview", () => {
+    expect(normalizeMetricRoute("/api/v1/vulnerabilities/CVE-2026-12345")).toBe("/api/v1/vulnerabilities/:cve");
+    expect(normalizeMetricRoute("/api/v1/intelligence/CVE-2026-12345")).toBe("/api/v1/intelligence/:cve");
+    expect(normalizeMetricRoute(`/api/v1/malware/${"a".repeat(64)}`)).toBe("/api/v1/malware/:hash");
+    expect(normalizeMetricRoute("/api/v1/iocs/feed")).toBe("/api/v1/iocs/feed");
+
+    const points: Array<Record<string, any>> = [];
+    const dataset: AnalyticsEngineDatasetLike = { writeDataPoint: (point) => points.push(point as Record<string, any>) };
+    recordMetricPoint(dataset, {
+      kind: "api_request",
+      route: "/api/v1/vulnerabilities/CVE-2026-99999",
+      cache_status: "MISS",
+      status_code: 200,
+      duration_ms: 42,
+    });
+    expect(points[0].indexes).toEqual(["/api/v1/vulnerabilities/:cve"]);
+    expect(points[0].blobs[1]).toBe("/api/v1/vulnerabilities/:cve");
+
+    const opsTailToml = readFileSync("workers/ops-tail/wrangler.toml", "utf8");
+    expect(opsTailToml).toContain("[env.preview]");
+    expect(opsTailToml).toContain('name = "zayron-x-ops-tail-preview"');
+
+    const tmp = mkdtempSync(path.join(tmpdir(), "zx-iso-"));
+    try {
+      mkdirSync(path.join(tmp, "workers/malware-validation"), { recursive: true });
+      mkdirSync(path.join(tmp, ".github/workflows"), { recursive: true });
+      mkdirSync(path.join(tmp, "workers/source-fabric/src"), { recursive: true });
+      mkdirSync(path.join(tmp, "workers/ops-tail"), { recursive: true });
+      mkdirSync(path.join(tmp, "workers/api"), { recursive: true });
+      mkdirSync(path.join(tmp, "apps/web"), { recursive: true });
+      writeFileSync(
+        path.join(tmp, "workers/malware-validation/wrangler.toml"),
+        'name="mv"\n[env.validation]\ndatabase_id="985bfcf9-9745-40d3-bd34-379ea00e4778"\nbucket_name="zayron-x-malware-validation-storage"\n',
+      );
+      writeFileSync(
+        path.join(tmp, ".github/workflows/zayron-malware-validation.yml"),
+        'url="https://zayron-x-malware-validation-validation.aabusabih.workers.dev"\n',
+      );
+      writeFileSync(path.join(tmp, "workers/source-fabric/wrangler.toml"), 'name="sf"\n');
+      writeFileSync(path.join(tmp, "workers/source-fabric/src/index.ts"), "export default {};\n");
+      writeFileSync(path.join(tmp, "workers/ops-tail/wrangler.toml"), '[env.preview]\nname="zayron-x-ops-tail-preview"\n');
+      writeFileSync(
+        path.join(tmp, "workers/api/wrangler.toml"),
+        'name="zayron-x-api"\n[env.preview]\nname="zayron-x-api-preview"\ndataset = "zayron_pipeline_metrics"\n[[env.preview.tail_consumers]]\nservice = "zayron-x-ops-tail"\n',
+      );
+      writeFileSync(
+        path.join(tmp, "apps/web/wrangler.jsonc"),
+        JSON.stringify({
+          name: "zayron-x-web-preview",
+          vars: { ENVIRONMENT: "preview" },
+          services: [{ binding: "API", service: "zayron-x-api-preview" }],
+          env: { production: { name: "zayron-x-web", services: [{ binding: "API", service: "zayron-x-api" }] } },
+        }),
+      );
+      const res = checkEnvIsolation(tmp);
+      expect(res.ok).toBe(false);
+      expect(res.errors).toContain("NON_PROD_ENV_BINDS_PROD_WAE_DATASET:workers/api/wrangler.toml#env.preview");
+      expect(res.errors).toContain("NON_PROD_ENV_BINDS_PROD_TAIL_CONSUMER:workers/api/wrangler.toml#env.preview");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("audit-golden-100 live mode fetches detail payloads, SSR HTML, and sitemap eligibility", async () => {
+    const fetchMock = async (input: string) => {
+      if (input.endsWith("/vulnerabilities?limit=100")) {
+        return new Response(
+          JSON.stringify({ data: [{ cve_id: "CVE-2026-5555", title: "List stub", index_tier: 1 }] }),
+          { status: 200 },
+        );
+      }
+      if (input.includes("/api/v1/vulnerabilities/CVE-2026-5555")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              cve_id: "CVE-2026-5555",
+              title: "Detail advisory",
+              description: "Verified flaw.",
+              affected_vendor: "Cisco",
+              affected_product: "IOS XE",
+              provenance_state: "AUTHORITATIVE_VERIFIED",
+              cvss_score: 9.8,
+              severity: "CRITICAL",
+              priority: "P0",
+              is_exploited_in_wild: 1,
+              cwe_ids_json: '["CWE-78"]',
+              affected_versions_json: '["17.9"]',
+              fixed_versions_json: '["17.10"]',
+              references_json: '[{"url":"https://nvd.nist.gov/vuln/detail/CVE-2026-5555"}]',
+              strategic_brief_version: "v4",
+              contributing_sources: ["NVD", "CISA KEV"],
+              completeness_confidence: 0.9,
+              published_at: "2026-01-01T00:00:00Z",
+              modified_at: "2026-01-05T00:00:00Z",
+              updated_at: "2026-11-28T00:00:00Z",
+              index_tier: 1,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (input.endsWith("/sitemaps/vulnerabilities-1.xml")) {
+        return new Response(
+          "<urlset><url><loc>https://zayron-x.co/intelligence/vulnerabilities/CVE-2026-5555</loc></url></urlset>",
+          { status: 200 },
+        );
+      }
+      return new Response(
+        `<html><head>
+          <meta name="robots" content="index, follow" />
+          <link rel="canonical" href="https://zayron-x.co/intelligence/vulnerabilities/CVE-2026-5555" />
+          <script type="application/ld+json">{"@type":"TechArticle","datePublished":"2026-01-01T00:00:00Z","dateModified":"2026-11-28T00:00:00Z"}</script>
+        </head></html>`,
+        { status: 200 },
+      );
+    };
+
+    const records = await loadLive("https://api.zayron-x.co/api/v1", {
+      webBase: "https://zayron-x.co",
+      fetchFn: fetchMock,
+    });
+    expect(records.length).toBe(1);
+    const scored = scoreRecords(records);
+    expect(scored.hard_failed).toBe(1);
+    expect(scored.results[0].gates.date).toBe(false);
+    expect(scored.results[0].failures).toContain("DATE_MODIFIED_SPOOFED");
   });
 });

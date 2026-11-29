@@ -13,8 +13,26 @@ enabled = true
 enabled = true
 head_sampling_rate = 0.25
 
-# Attach from a producing worker with:
-#   [[tail_consumers]]
-#   service = "zayron-x-ops-tail"
+# PHASE 16D.1 — environment-isolated ops-tail receiver.
+# Attach ONLY from explicit opt-in Paid-plan environments (do NOT attach active
+# `[[tail_consumers]]` in Free-tier configs where Cloudflare rejects deploy):
+#   # Production producer (`zayron-x-api` / `zayron-x-ingest`):
+#   # [[tail_consumers]]
+#   # service = "zayron-x-ops-tail"
+#   #
+#   # Preview producer (`[env.preview]`):
+#   # [[env.preview.tail_consumers]]
+#   # service = "zayron-x-ops-tail-preview"
 # Optional secrets (never committed):
 #   OPS_TELEGRAM_BOT_TOKEN, OPS_TELEGRAM_CHAT_ID, OPS_WEBHOOK_URL
+
+[env.preview]
+name = "zayron-x-ops-tail-preview"
+workers_dev = false
+
+[env.preview.observability]
+enabled = true
+
+[env.preview.observability.traces]
+enabled = true
+head_sampling_rate = 0.25

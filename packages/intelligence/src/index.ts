@@ -188,6 +188,7 @@ export * from './vulnerability/recentNvdCve';
 export * from './vulnerability/nonKevAuthorityProjection';
 export * from './vulnerability/classification';
 export * from './vulnerability/dto';
+export * from './vulnerability/indexTierSql';
 export * from './observability/metrics';
 export * from './sources/cwe_catalog';
 

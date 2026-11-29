@@ -1190,6 +1190,21 @@ export interface PipelineStage {
   status?: string | null;
 }
 
+export interface PipelineQuality {
+  authoritative_total: number;
+  kev_total: number;
+  kev_missing_cvss: number;
+  kev_missing_cvss_pct: number;
+  missing_cwe_pct: number;
+  missing_versions_pct: number;
+  tier1_eligible_count: number;
+  tier2_stub_count: number;
+  latest_real_modified_at: string | null;
+  quality_status: "HEALTHY" | "DEGRADED_ENRICHMENT" | "DEGRADED_TELEMETRY" | "STALE" | string;
+  telemetry_errors?: string[];
+  observability_metrics_bound?: boolean;
+}
+
 export interface PipelineHealth {
   healthy: boolean;
   last_verified_at: string | null;
@@ -1199,6 +1214,7 @@ export interface PipelineHealth {
   ioc_ingest: PipelineStage;
   detection_sync: PipelineStage;
   telegram_dispatch: PipelineStage;
+  quality?: PipelineQuality;
 }
 
 /** Aggregate pipeline status (edge-cached 60s) for the status badge. */

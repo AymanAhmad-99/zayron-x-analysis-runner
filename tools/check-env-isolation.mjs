@@ -166,12 +166,13 @@ export function checkEnvIsolation(repoRoot = process.cwd()) {
     errors.push('SOURCE_FABRIC_CONTAINS_HARDCODED_TOKEN');
   }
 
-  // 5. All non-production named environments across every Wrangler TOML must exclude prod DB/R2/API.
+  // 5. All non-production named environments across every Wrangler TOML must exclude prod DB/R2/API/WAE/tail.
   const tomlPaths = [
     'wrangler.toml',
     'workers/api/wrangler.toml',
     'workers/ingest/wrangler.toml',
     'workers/mail/wrangler.toml',
+    'workers/ops-tail/wrangler.toml',
     'workers/syndicate/wrangler.toml',
     'workers/source-fabric/wrangler.toml',
     'workers/telegram-collector-do/wrangler.toml',
@@ -193,12 +194,36 @@ export function checkEnvIsolation(repoRoot = process.cwd()) {
       if (/service\s*=\s*"zayron-x-api"/.test(body)) {
         errors.push(`NON_PROD_ENV_BINDS_PROD_API_SERVICE:${rel}#env.${envName}`);
       }
+      if (/dataset\s*=\s*"zayron_pipeline_metrics"/.test(body)) {
+        errors.push(`NON_PROD_ENV_BINDS_PROD_WAE_DATASET:${rel}#env.${envName}`);
+      }
+      if (/service\s*=\s*"zayron-x-ops-tail"/.test(body)) {
+        errors.push(`NON_PROD_ENV_BINDS_PROD_TAIL_CONSUMER:${rel}#env.${envName}`);
+      }
     }
     if (rel.endsWith('.preview.toml')) {
       const rootBody = sections.__root__ || '';
       if (rootBody.includes(PRODUCTION_D1_ID) || new RegExp(`"${PRODUCTION_D1_NAME}"`).test(rootBody)) {
         errors.push(`PREVIEW_TOML_BINDS_PROD_D1:${rel}`);
       }
+      if (/dataset\s*=\s*"zayron_pipeline_metrics"/.test(rootBody)) {
+        errors.push(`PREVIEW_TOML_BINDS_PROD_WAE_DATASET:${rel}`);
+      }
+      if (/service\s*=\s*"zayron-x-ops-tail"/.test(rootBody)) {
+        errors.push(`PREVIEW_TOML_BINDS_PROD_TAIL_CONSUMER:${rel}`);
+      }
+    }
+  }
+
+  // 5b. Ops-tail receiver must define an isolated preview worker environment.
+  const opsTailToml = read('workers/ops-tail/wrangler.toml');
+  if (!opsTailToml) {
+    errors.push('MISSING_FILE:workers/ops-tail/wrangler.toml');
+  } else {
+    const opsSections = splitTomlByEnv(opsTailToml);
+    const previewBody = opsSections.preview || '';
+    if (!/name\s*=\s*"zayron-x-ops-tail-preview"/.test(previewBody)) {
+      errors.push('OPS_TAIL_PREVIEW_MISSING_ISOLATED_NAME');
     }
   }
 
