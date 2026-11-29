@@ -169,6 +169,11 @@ export async function GET(
 
     let payload: ShardResponse;
     try {
+      // PHASE 16D.2 — the API answers 404 for an out-of-range page; propagate
+      // that as 404 instead of mislabelling it an upstream outage (503).
+      if (response.status === 404) {
+        return { status: 404, body: "Not Found" };
+      }
       if (!response.ok) throw new Error(`sitemap feed returned ${response.status}`);
       payload = (await response.json()) as ShardResponse;
     } catch {

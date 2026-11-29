@@ -54,6 +54,7 @@ import {
   vulnerabilityHtmlCacheControl,
 } from "../../apps/web/app/lib/ssrCachePolicy";
 import { buildVulnerabilityDto } from "../../packages/intelligence/src/vulnerability/dto";
+import { projectVulnerabilityReportPublicRead } from "../../packages/intelligence/src/vulnerability/reportIntegrity";
 import { GET as sitemapShardGET } from "../../apps/web/app/sitemaps/[shard]/route";
 
 /* ── 1. strict index_tier (the real SQL, not a string assertion) ─────────── */
@@ -699,14 +700,30 @@ describe("PHASE 16D.2 dossier-less CVE detail", () => {
     // And the canonical DTO (used by /api/v1/vulnerabilities/:id) carries it.
     expect(api).toContain("applyVulnerabilityDto(vuln as Record<string, unknown>)");
   });
+
+  test("the public-read projection preserves index_tier and related_news", () => {
+    const projected = projectVulnerabilityReportPublicRead({
+      intelligence_id: "CVE-2026-116141",
+      publication_status: "PUBLISHED",
+      index_tier: 1,
+      related_news: [],
+    } as Record<string, unknown>) as Record<string, unknown>;
+    expect(projected.index_tier).toBe(1);
+    expect(Array.isArray(projected.related_news)).toBe(true);
+  });
+
+  test("both detail render branches include the Direct Answer Summary", () => {
+    const component = readFileSync("apps/web/app/components/VulnerabilityDetail.tsx", "utf8");
+    expect((component.match(/<DirectAnswerSummary report=\{report\} \/>/g) || []).length).toBe(2);
+  });
 });
 
 describe("PHASE 16D.2 out-of-range sitemap shards", () => {
-  async function requestShard(path: string): Promise<Response> {
+  async function requestShard(path: string, upstreamStatus = 200): Promise<Response> {
     const original = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ items: [], has_more: false }), {
-        status: 200,
+        status: upstreamStatus,
         headers: { "content-type": "application/json" },
       })) as unknown as typeof fetch;
     try {
@@ -726,6 +743,11 @@ describe("PHASE 16D.2 out-of-range sitemap shards", () => {
 
   test("vulnerabilities-99.xml is HTTP 404 too", async () => {
     const response = await requestShard("/sitemaps/vulnerabilities-99.xml");
+    expect(response.status).toBe(404);
+  });
+
+  test("an API 404 for an out-of-range shard propagates as 404, never 503", async () => {
+    const response = await requestShard("/sitemaps/malware-2.xml", 404);
     expect(response.status).toBe(404);
   });
 
