@@ -173,6 +173,7 @@ const SUITES = [
   // PHASE 16A — Vulnerability ingest timestamp/diff-check contracts, canonical row
   // IDs, parser/KEV/CTI integrity, fail-closed auth/quarantine, and env isolation.
   'tests/unit/phase16a_data_integrity_isolation.test.ts',
+  'tests/unit/phase16b_canonical_dto_enrichment.test.ts',
 ];
 // Explicitly NOT in the gate (network/live-endpoint class, Phase 12.26 baseline):
 // corpus_pipeline_integrity, corpus_scale_test, deployment_guard,

@@ -63,6 +63,45 @@ export async function ensureSyndicationTable(db: D1Database | undefined): Promis
   INITIALIZED_DBS.add(key);
 }
 
+/**
+ * PHASE 16B — honest syndication severity.
+ *
+ * A post may never carry the raw storage sentinels `UNKNOWN`, `UNCLASSIFIED` or
+ * `PENDING_CVSS`. Severity comes from CVSS first, then a real CNA/vendor band.
+ * KEV/EPSS are exploitation facts and are rendered separately by the platform
+ * formatters; they never invent a severity here.
+ */
+export const SYNDICATION_SEVERITY_BANDS = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"] as const;
+export type SyndicationSeverityBand = (typeof SYNDICATION_SEVERITY_BANDS)[number];
+
+const RAW_SEVERITY_SENTINELS = new Set(["UNKNOWN", "UNCLASSIFIED", "PENDING_CVSS", "PENDING", ""]);
+
+export function severityFromCvss(score: number | null): SyndicationSeverityBand | null {
+  if (score === null || !Number.isFinite(score) || score < 0 || score > 10) return null;
+  if (score >= 9) return "CRITICAL";
+  if (score >= 7) return "HIGH";
+  if (score >= 4) return "MEDIUM";
+  if (score > 0) return "LOW";
+  return "NONE";
+}
+
+/** Returns a publishable band, or null when the item is not ready. */
+export function normalizeSyndicationSeverity(item: Pick<SyndicationItem, "severity" | "cvssScore" | "isKev">): SyndicationSeverityBand | null {
+  const fromCvss = severityFromCvss(item.cvssScore);
+  if (fromCvss) return fromCvss;
+  const raw = String(item.severity ?? "").trim().toUpperCase();
+  if (RAW_SEVERITY_SENTINELS.has(raw)) return null;
+  return (SYNDICATION_SEVERITY_BANDS as readonly string[]).includes(raw)
+    ? (raw as SyndicationSeverityBand)
+    : null;
+}
+
+/** Readiness gate: a syndicated item must have an honest, publishable band. */
+export function isSyndicationItemReady(item: SyndicationItem): boolean {
+  if (!item.title || !item.url || !/^https?:\/\//i.test(item.url)) return false;
+  return normalizeSyndicationSeverity(item) !== null;
+}
+
 function toFiniteNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -90,7 +129,9 @@ function mapNewsRow(row: Record<string, unknown>, siteUrl: string): SyndicationI
     url: `${siteUrl}/news/${encodedSlug}`,
     imageUrl: `${siteUrl}/api/og/news/${encodedSlug}`,
     tags,
-    severity: String(row.severity ?? "HIGH").toUpperCase(),
+    severity: (SYNDICATION_SEVERITY_BANDS as readonly string[]).includes(String(row.severity ?? "").toUpperCase())
+      ? String(row.severity).toUpperCase()
+      : "MEDIUM",
     cvssScore: null,
     epssScore: null,
     isKev: false,
@@ -121,6 +162,14 @@ function mapVulnerabilityRow(row: Record<string, unknown>, siteUrl: string): Syn
   const epssScore = toFiniteNumber(row.epss_score);
   const kevDue = collapseWhitespace(String(row.kev_due_date ?? ""));
 
+  const severity = normalizeSyndicationSeverity({
+    severity: String(row.severity ?? ""),
+    cvssScore,
+    isKev,
+  });
+  // Not ready: never publish the raw UNKNOWN / PENDING_CVSS sentinel.
+  if (!severity) return null;
+
   return {
     itemId: `cve:${cveId}`,
     itemType: isKev ? "kev" : "cve",
@@ -129,7 +178,7 @@ function mapVulnerabilityRow(row: Record<string, unknown>, siteUrl: string): Syn
     url: `${siteUrl}/intelligence/vulnerabilities/${encodedCve}`,
     imageUrl: `${siteUrl}/api/og/cve/${encodedCve}`,
     tags: isKev ? ["ThreatIntel", "CISAKEV"] : ["ThreatIntel", "CVE"],
-    severity: String(row.severity ?? (isKev ? "CRITICAL" : "HIGH")).toUpperCase(),
+    severity,
     cvssScore,
     epssScore,
     isKev,

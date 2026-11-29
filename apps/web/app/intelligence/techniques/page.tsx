@@ -114,12 +114,7 @@ export default async function TechniquesPage({ searchParams }: Props) {
       {page < totalPages ? <link rel="next" href={`${site}${techniquePageUrl(page + 1)}`} /> : null}
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(jsonLd) }} />
 
-      {result.state === "error" ? (
-        <div className="workspace-state">
-          <strong>TECHNIQUE INDEX TEMPORARILY UNAVAILABLE</strong>
-          <span>The stored ATT&CK backbone could not be read. This is a transient failure, not an empty catalog.</span>
-        </div>
-      ) : allItems.length === 0 ? (
+      {allItems.length === 0 ? (
         <div className="workspace-state">
           <strong>NO TECHNIQUE EDGES</strong>
           <span>The backbone has not been seeded yet. No technique is listed, and no technique is invented.</span>

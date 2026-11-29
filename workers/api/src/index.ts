@@ -171,6 +171,7 @@ import { backfillCandidateSelectionSql } from './vulnerabilityPriority';
 import { createD1ProviderStatePort } from './aiProviderState';
 import { attackMappingClaim } from '../../../packages/intelligence/src/sources/adapters';
 import { assessDetectionEvidence, buildAuthoritativeAdvisory, classifyPublicationWriteResult, decodeStoredAnalysis, decodeStoredStructuredReport, evaluatePublicationWrite, projectVulnerabilityReportPublicRead, projectVulnerabilityReportRead, publicationOverwriteGuardSql, reportAnalysisAvailability } from '../../../packages/intelligence/src/vulnerability/reportIntegrity';
+import { applyVulnerabilityDto, buildVulnerabilityDto } from '../../../packages/intelligence/src/vulnerability/dto';
 import { runStrategicCveAnalysis } from '../../../packages/intelligence/src/vulnerability/strategicRunner';
 import { runMalwareStrategicBrief, parseStoredMalwareBrief } from './malwareStrategicAnalyst';
 import { projectAnalystServiceResult, type AnalystServiceResult } from './analystResult';
@@ -1042,7 +1043,7 @@ const worker = {
           try {
             const result = await lookupIoc(env.DB, q);
             return withApiKeyHeaders(
-              jsonResponse({ status: result.found ? 'SUCCESS' : 'NOT_FOUND', ...result }, result.found ? 200 : 404),
+              jsonResponse({ ...result, status: result.found ? 'SUCCESS' : 'NOT_FOUND' }, result.found ? 200 : 404),
               iocContext,
             );
           } catch (err: any) {
@@ -5553,6 +5554,8 @@ const worker = {
                 ).bind(pocCveId).all().catch(() => ({ results: [] }))
               : { results: [] };
 
+            // PHASE 16B — one canonical DTO on the dossier route too.
+            const canonical = buildVulnerabilityDto((vulnRow ?? {}) as Record<string, unknown>);
             const reportObj = {
               intelligence_id: vulnRow?.cve_id || eventRow?.id || cleanId,
               schema_version: '1.0.0',
@@ -5562,12 +5565,20 @@ const worker = {
               summary: eventRow?.summary || vulnRow?.description || `Authoritative intelligence advisory for ${cleanId}`,
               body: eventRow?.summary || vulnRow?.description || `Authoritative intelligence advisory for ${cleanId}`,
               intelligence_type: 'vulnerabilities',
-              severity: (eventRow?.severity || vulnRow?.severity || 'HIGH').toUpperCase(),
-              confidence: {
-                overall_confidence: typeof eventRow?.confidence === 'number' ? eventRow.confidence : 0.85,
-                score: typeof eventRow?.confidence === 'number' ? eventRow.confidence : 0.85,
-                rating: 'HIGH'
-              },
+              // Impact severity only; KEV/EPSS live in `priority`/`exploitation`.
+              severity: canonical.severity_label,
+              severity_label: canonical.severity_label,
+              priority: canonical.priority,
+              exploitation: canonical.exploitation,
+              threat_category: canonical.threat_category,
+              contributing_sources: canonical.contributing_sources,
+              completeness_confidence: canonical.completeness_confidence,
+              unknowns: canonical.unknowns,
+              // No constant: a stored confidence is used, otherwise the transparent
+              // rule-based completeness score, with the rating derived from it.
+              confidence: typeof eventRow?.confidence === 'number'
+                ? { overall_confidence: eventRow.confidence, score: eventRow.confidence, rating: eventRow.confidence >= 0.85 ? 'HIGH' : eventRow.confidence >= 0.6 ? 'MODERATE' : 'LOW' }
+                : { overall_confidence: canonical.completeness_confidence, score: canonical.completeness_confidence, rating: canonical.completeness_confidence >= 0.85 ? 'HIGH' : canonical.completeness_confidence >= 0.6 ? 'MODERATE' : 'LOW' },
               status: eventRow?.status || 'VERIFIED',
               publication_status: 'PUBLISHED',
               entities: entityList,
@@ -6202,9 +6213,11 @@ const worker = {
         // v1 filters. `priority` is documented as P0..P3 and is derived from the
         // stored severity grade because the table does not carry a priority
         // column; `kev` maps to the confirmed in-the-wild flag.
-        const priorityBands = (url.searchParams.get('priority') || '')
+        const rawPriorityBands = (url.searchParams.get('priority') || '')
           .split(',')
           .map((band) => band.trim().toUpperCase())
+          .filter(Boolean);
+        const priorityBands = rawPriorityBands
           .map((band) => V1_PRIORITY_TO_SEVERITY[band])
           .filter((grade): grade is string => typeof grade === 'string');
         const kevParam = (url.searchParams.get('kev') || '').trim().toLowerCase();
@@ -6220,13 +6233,38 @@ const worker = {
         const params: any[] = [];
         const countParams: any[] = [];
 
+        // PHASE 16B — the filter must match what is RENDERED, not the raw stored
+        // string. A band is resolved from CVSS impact (with a legacy label fallback),
+        // and `PENDING_CVSS` selects genuinely unscored rows.
+        const BAND_RANGE: Record<string, string> = {
+          CRITICAL: 'cvss_score >= 9',
+          HIGH: 'cvss_score >= 7 AND cvss_score < 9',
+          MEDIUM: 'cvss_score >= 4 AND cvss_score < 7',
+          LOW: 'cvss_score > 0 AND cvss_score < 4',
+          NONE: 'cvss_score = 0',
+        };
         if (severity) {
-          query += ` AND severity = ?`;
-          countQuery += ` AND severity = ?`;
-          params.push(severity.toUpperCase());
-          countParams.push(severity.toUpperCase());
+          const wanted = severity.trim().toUpperCase().replace(/\s+/g, '_');
+          if (wanted === 'PENDING_CVSS' || wanted === 'PENDING' || wanted === 'UNKNOWN') {
+            const condition = `((cvss_score IS NULL AND UPPER(COALESCE(severity, '')) NOT IN ('CRITICAL','HIGH','MEDIUM','LOW','NONE')) OR UPPER(COALESCE(severity, '')) IN ('PENDING_CVSS','UNKNOWN','UNCLASSIFIED'))`;
+            query += ` AND ${condition}`;
+            countQuery += ` AND ${condition}`;
+          } else {
+            const range = BAND_RANGE[wanted];
+            const condition = range
+              ? `((cvss_score IS NOT NULL AND ${range}) OR (cvss_score IS NULL AND UPPER(COALESCE(severity, '')) LIKE ?))`
+              : `UPPER(COALESCE(severity, '')) LIKE ?`;
+            query += ` AND ${condition}`;
+            countQuery += ` AND ${condition}`;
+            params.push(`${wanted}%`);
+            countParams.push(`${wanted}%`);
+          }
         }
-        if (priorityBands.length) {
+        // `priority=P0` is CISA KEV membership, not a severity grade.
+        if (rawPriorityBands.includes('P0')) {
+          query += ` AND is_exploited_in_wild = 1`;
+          countQuery += ` AND is_exploited_in_wild = 1`;
+        } else if (priorityBands.length) {
           const placeholders = priorityBands.map(() => '?').join(',');
           query += ` AND UPPER(severity) IN (${placeholders})`;
           countQuery += ` AND UPPER(severity) IN (${placeholders})`;
@@ -6293,8 +6331,10 @@ const worker = {
           ]);
           const countRow = (countResult.results?.[0] ?? {}) as { total?: number };
           const total = Number(countRow.total ?? rows.results.length);
+          // PHASE 16B — ONE canonical DTO so REST consumers and web SSR agree.
+          const data = (rows.results as Record<string, unknown>[]).map((row) => applyVulnerabilityDto(row));
           return withApiKeyHeaders(
-            jsonResponse({ data: rows.results, meta: { total, limit, offset } }),
+            jsonResponse({ data, meta: { total, limit, offset } }),
             developerContext,
           );
         } catch (dbErr: any) {
@@ -6367,7 +6407,7 @@ const worker = {
           return withApiKeyHeaders(
             jsonResponse({
               data: {
-                ...vuln,
+                ...applyVulnerabilityDto(vuln as Record<string, unknown>),
                 // Phase 4A — parsed v3 strategic brief. The raw column stays in the
                 // payload for compatibility; `strategic_brief` is the projection the
                 // page consumes, and it is null until a brief actually exists.
@@ -7219,7 +7259,7 @@ Return ONLY a valid JSON object matching this schema:
         try {
           const [actors, vulnerabilities, malware, iocs, events, articles] = await Promise.all([
             env.DB.prepare('SELECT id, name, slug, aliases FROM actors WHERE name LIKE ? OR slug LIKE ? OR aliases LIKE ? LIMIT 10').bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
-            env.DB.prepare("SELECT id, cve_id, title, description, severity, cvss_score FROM vulnerabilities WHERE COALESCE(provenance_state, '') <> 'SYNTHETIC_UNVERIFIED' AND (cve_id LIKE ? OR title LIKE ? OR description LIKE ?) LIMIT 10").bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
+            env.DB.prepare("SELECT id, cve_id, title, description, severity, cvss_score, cvss_vector, epss_score, cwe_ids_json, is_exploited_in_wild, kev_date_added, published_at, modified_at, provenance_state FROM vulnerabilities WHERE COALESCE(provenance_state, '') <> 'SYNTHETIC_UNVERIFIED' AND (cve_id LIKE ? OR title LIKE ? OR description LIKE ?) LIMIT 10").bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
             env.DB.prepare('SELECT id, name, slug, family FROM malware WHERE name LIKE ? OR slug LIKE ? OR family LIKE ? LIMIT 10').bind(prefixPattern, prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
             env.DB.prepare('SELECT id, normalized_value, type, event_id FROM iocs WHERE normalized_value LIKE ? LIMIT 10').bind(prefixPattern).all().catch(() => ({ results: [] })),
             env.DB.prepare('SELECT id, title, summary, severity, first_seen_at FROM intelligence_events WHERE title LIKE ? OR summary LIKE ? LIMIT 10').bind(prefixPattern, containsPattern).all().catch(() => ({ results: [] })),
@@ -7238,7 +7278,8 @@ Return ONLY a valid JSON object matching this schema:
           const responsePayload = {
             data: {
               actors: actors.results.slice(0, 10),
-              vulnerabilities: vulnerabilities.results.slice(0, 10),
+              // PHASE 16B — search results carry the same canonical DTO.
+              vulnerabilities: (vulnerabilities.results as Record<string, unknown>[]).slice(0, 10).map((row) => applyVulnerabilityDto(row)),
               malware: malware.results.slice(0, 10),
               iocs: iocs.results.slice(0, 10),
               events: events.results.slice(0, 10),

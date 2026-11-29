@@ -6,6 +6,7 @@ import {
   formatPocCell,
   formatStoredState,
   ogSeverityBand,
+  ogBadgeLine,
 } from "../../../../lib/ogCardPolicy";
 
 type Props = { params: Promise<{ cveId: string }> };
@@ -45,7 +46,8 @@ export async function GET(_request: Request, { params }: Props) {
 
   const knownExploited = advisory?.known_exploited === true;
   const cvss = advisory?.cvss_score ?? null;
-  const band = ogSeverityBand({ cvss, kev: knownExploited });
+  // PHASE 16B — honest CVSS severity; KEV is a separate priority badge.
+  const band = ogSeverityBand({ cvss });
   const pocCount = pocs.length;
 
   // An analyst priority is used verbatim when it exists; otherwise the card
@@ -54,8 +56,8 @@ export async function GET(_request: Request, { params }: Props) {
   const priority = analystPriority || computeOgPriority({ kev: knownExploited, cvss, epss: advisory?.epss_score, pocCount });
 
   return ogCardResponse({
-    badge: band.label,
-    accentHex: band.accentHex,
+    badge: ogBadgeLine(band, knownExploited),
+    accentHex: knownExploited ? '#FF4D00' : band.accentHex,
     title: id,
     subtitle: headline,
     cells: [

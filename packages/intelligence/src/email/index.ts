@@ -330,7 +330,12 @@ export function buildEmailDigestHtml(content: EmailDigestContent, unsubscribeUrl
       is_exploited_in_wild: true,
     }),
   }));
+  // PHASE 16B — count only authoritative CRITICAL CVSS impact, never unscored KEVs.
   const criticalCount = resolvedKevs.filter((entry) => entry.severity.band === 'CRITICAL').length;
+  const bandTone = (band: string): 'critical' | 'high' | 'medium' | 'low' => {
+    const key = band.toLowerCase();
+    return key === 'critical' || key === 'high' || key === 'medium' ? key : 'low';
+  };
 
   const kpi = (value: number, label: string) =>
     `<td width="33.33%" valign="top" style="padding:0 6px 0 0;">
@@ -347,11 +352,9 @@ export function buildEmailDigestHtml(content: EmailDigestContent, unsubscribeUrl
     .map(({ row, severity }) => {
       const target = [row.affected_vendor, row.affected_product].filter(Boolean).join(' · ');
       const cvss = row.cvss_score !== null && Number.isFinite(row.cvss_score) ? ` · CVSS ${row.cvss_score.toFixed(1)}` : '';
-      const tone = severity.kev
-        ? 'kev'
-        : severity.pending
-          ? 'pending'
-          : (severity.band.toLowerCase() as 'critical' | 'high' | 'medium' | 'low');
+      const tone = severity.pending ? 'pending' : bandTone(severity.band);
+      // PHASE 16B — exploitation is a separate badge, never a severity rewrite.
+      const badges = `${severity.kev ? `${badge('P0 · CISA KEV', 'kev')} ` : ''}${badge(severity.label, tone)}`;
       const href = `${ZX_SITE_ORIGIN}/intelligence/vulnerabilities/${encodeURIComponent(row.cve_id)}`;
       return `<tr><td style="padding:14px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
@@ -361,7 +364,7 @@ export function buildEmailDigestHtml(content: EmailDigestContent, unsubscribeUrl
       <div style="font-size:13px;line-height:20px;color:${ZX_COLORS.muted};margin-top:6px;">${escapeHtml(takeaway(severity))}</div>
       <div style="margin-top:6px;"><a href="${href}" style="font-family:${MONO_STACK};font-size:11px;letter-spacing:.6px;color:${ZX_COLORS.accent};text-decoration:none;">Open advisory &rarr;</a></div>
     </td>
-    <td width="104" align="right" valign="top">${badge(severity.label, tone)}</td>
+    <td width="124" align="right" valign="top">${badges}</td>
   </tr></table>
 </td></tr>`;
     })
@@ -441,7 +444,7 @@ export function buildEmailDigestText(content: EmailDigestContent, unsubscribeUrl
     lines.push('TOP VULNERABILITIES');
     for (const { row: k, severity } of resolvedKevs.slice(0, 6)) {
       const target = [k.affected_vendor, k.affected_product].filter(Boolean).join(' ');
-      lines.push(`- ${k.cve_id} [${severity.label}]${target ? ` ${target}` : ''}`);
+      lines.push(`- ${k.cve_id} [${severity.label}]${severity.kev ? ' [P0 · CISA KEV]' : ''}${target ? ` ${target}` : ''}`);
       lines.push(`  ${ZX_SITE_ORIGIN}/intelligence/vulnerabilities/${encodeURIComponent(k.cve_id)}`);
     }
     lines.push('');

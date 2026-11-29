@@ -20,7 +20,9 @@ import {
   formatPocCell,
   formatStoredState,
   hexToRgb,
+  ogBadgeLine,
   ogSeverityBand,
+  OG_KEV_BADGE,
 } from '../../apps/web/app/lib/ogCardPolicy';
 import { OG_CARD_HEIGHT, OG_CARD_WIDTH, renderOgCardPng } from '../../apps/web/app/lib/ogCard';
 import { humanizeEnum, kevComplianceStatus } from '../../apps/web/app/lib/displayLabels';
@@ -64,9 +66,11 @@ describe('Phase 8B — OG card honesty', () => {
     expect(band.label).not.toContain('CRITICAL');
   });
 
-  test('CISA KEV forces CRITICAL regardless of CVSS', () => {
-    expect(ogSeverityBand({ cvss: 4.7, kev: true }).key).toBe('critical');
-    expect(ogSeverityBand({ cvss: null, kev: true }).accentHex).toBe('#FF4D00');
+  test('CISA KEV is a separate P0 badge, never a severity rewrite', () => {
+    expect(ogSeverityBand({ cvss: 4.7, kev: true }).key).toBe('medium');
+    expect(ogSeverityBand({ cvss: null, kev: true }).key).toBe('pending');
+    expect(ogBadgeLine(ogSeverityBand({ cvss: 4.7 }), true)).toContain(OG_KEV_BADGE);
+    expect(ogBadgeLine(ogSeverityBand({ cvss: 4.7 }), true)).toContain('MEDIUM SEVERITY ADVISORY');
   });
 
   test('CVSS bands map to the institutional accents', () => {

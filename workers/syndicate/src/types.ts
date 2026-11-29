@@ -25,6 +25,9 @@ export interface SyndicateEnv {
   ENVIRONMENT?: string;
   SYNDICATE_SITE_URL?: string;
   SYNDICATE_ADMIN_TOKEN?: string;
+  /** PHASE 16B — duplicate X/LinkedIn publishers stay closed unless explicitly opened. */
+  SYNDICATE_X_ENABLED?: string;
+  SYNDICATE_LINKEDIN_ENABLED?: string;
   BLUESKY_IDENTIFIER?: string;
   BLUESKY_APP_PASSWORD?: string;
   X_API_KEY?: string;
@@ -41,6 +44,7 @@ export type PlatformResultStatus =
   | "posted"
   | "dry_run"
   | "skipped_no_creds"
+  | "skipped_disabled"
   | "skipped_cap"
   | "skipped_cooldown"
   | "no_candidate"

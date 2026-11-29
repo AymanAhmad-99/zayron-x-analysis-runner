@@ -8,7 +8,7 @@ const categories = ["VULNERABILITY", "MALWARE", "EXPLOIT", "ARTICLE", "THREAT AC
 
 export function SearchOverlay({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
-  const [state, setState] = useState<"idle" | "loading" | "success" | "empty" | "error">("idle");
+  const [state, setState] = useState<"idle" | "loading" | "success" | "empty" | "not_found" | "error">("idle");
   const [items, setItems] = useState<IntelligenceRecord[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {

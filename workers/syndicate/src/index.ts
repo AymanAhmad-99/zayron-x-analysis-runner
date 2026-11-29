@@ -23,7 +23,9 @@ import {
 } from "./linkedin";
 import {
   getPlatformQuotaState,
+  isSyndicationItemReady,
   loadSyndicationCandidates,
+  normalizeSyndicationSeverity,
   recordSyndicationLog,
   selectUnpostedCandidate,
 } from "./signalGate";
@@ -128,6 +130,21 @@ function normalizeTestPost(input: SyndicateTestPostInput): SyndicationItem {
   };
 }
 
+/**
+ * PHASE 16B — duplicate-publisher guard.
+ *
+ * Bluesky is the owned, live channel. X and LinkedIn duplicate the same signal
+ * on other networks and therefore stay OFF unless an operator sets the flag.
+ */
+function platformEnabledMap(env: SyndicateEnv): Record<PlatformName, boolean> {
+  const flag = (value: string | undefined) => String(value ?? "").trim().toLowerCase() === "true";
+  return {
+    bluesky: true,
+    x: flag(env.SYNDICATE_X_ENABLED),
+    linkedin: flag(env.SYNDICATE_LINKEDIN_ENABLED),
+  };
+}
+
 function platformConfiguredMap(env: SyndicateEnv): Record<PlatformName, boolean> {
   return {
     bluesky: Boolean(resolveBlueskyCreds(env)),
@@ -204,6 +221,19 @@ async function runSinglePlatform(input: {
     };
   }
 
+  // PHASE 16B — a duplicate publisher stays closed unless explicitly enabled.
+  if (!platformEnabledMap(env)[platform]) {
+    return {
+      platform,
+      configured: true,
+      status: "skipped_disabled",
+      itemId: null,
+      externalUri: null,
+      externalUrl: null,
+      error: "PLATFORM_DISABLED",
+    };
+  }
+
   let candidate: SyndicationItem | null = null;
   if (isManualTest) {
     // Explicit testPost bypasses D1 quota/dedupe reads so manual verification still works
@@ -225,318 +255,321 @@ async function runSinglePlatform(input: {
       };
     }
 
-    const dailyCap =
-      platform === "bluesky" ? BSKY_DAILY_CAP : platform === "x" ? X_DAILY_CAP : LINKEDIN_DAILY_CAP;
-    const cooldownMinutes = platform === "bluesky" ? BSKY_COOLDOWN_MINUTES : 0;
+      const dailyCap =
+        platform === "bluesky" ? BSKY_DAILY_CAP : platform === "x" ? X_DAILY_CAP : LINKEDIN_DAILY_CAP;
+      const cooldownMinutes = platform === "bluesky" ? BSKY_COOLDOWN_MINUTES : 0;
 
-    try {
-      const quota = await getPlatformQuotaState(env.DB, platform, now, dailyCap, cooldownMinutes);
-      if (!quota.allowed) {
+      try {
+        const quota = await getPlatformQuotaState(env.DB, platform, now, dailyCap, cooldownMinutes);
+        if (!quota.allowed) {
+          return {
+            platform,
+            configured: true,
+            status: quota.reason === "cooldown" ? "skipped_cooldown" : "skipped_cap",
+            itemId: null,
+            externalUri: null,
+            externalUrl: null,
+            error: `${quota.reason} (today=${quota.countToday}/${dailyCap})`,
+          };
+        }
+
+        candidate = await selectUnpostedCandidate(env.DB, platform, candidates);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         return {
           platform,
           configured: true,
-          status: quota.reason === "cooldown" ? "skipped_cooldown" : "skipped_cap",
-          itemId: null,
-          externalUri: null,
-          externalUrl: null,
-          error: `${quota.reason} (today=${quota.countToday}/${dailyCap})`,
-        };
-      }
-
-      candidate = await selectUnpostedCandidate(env.DB, platform, candidates);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return {
-        platform,
-        configured: true,
-        status: "failed",
-        itemId: null,
-        externalUri: null,
-        externalUrl: null,
-        d1Logged: false,
-        error: `D1_DEDUPE_FAILED: ${message}`,
-      };
-    }
-  }
-
-  if (!candidate) {
-    return {
-      platform,
-      configured: true,
-      status: "no_candidate",
-      itemId: null,
-      externalUri: null,
-      externalUrl: null,
-      error: null,
-    };
-  }
-
-  try {
-    if (platform === "bluesky") {
-      const creds = resolveBlueskyCreds(env)!;
-      const out = await publishBlueskyPost(candidate, creds, fetchFn);
-      const d1Logged = await bestEffortLog(env.DB, {
-        itemId: candidate.itemId,
-        itemType: candidate.itemType,
-        platform,
-        status: "posted",
-        externalUri: out.atUri,
-        externalUrl: out.webUrl,
-        postedAt: now.toISOString(),
-      });
-      return {
-        platform,
-        configured: true,
-        status: "posted",
-        itemId: candidate.itemId,
-        externalUri: out.atUri,
-        externalUrl: out.webUrl,
-        d1Logged,
-        payload: out.payload,
-        error: null,
-      };
-    }
-
-    if (platform === "x") {
-      const creds = resolveXCreds(env)!;
-      const out = await publishXThread(candidate, creds, fetchFn);
-      const d1Logged = await bestEffortLog(env.DB, {
-        itemId: candidate.itemId,
-        itemType: candidate.itemType,
-        platform,
-        status: "posted",
-        externalUri: out.tweetId,
-        externalUrl: out.tweetUrl,
-        postedAt: now.toISOString(),
-      });
-      return {
-        platform,
-        configured: true,
-        status: "posted",
-        itemId: candidate.itemId,
-        externalUri: out.tweetId,
-        externalUrl: out.tweetUrl,
-        d1Logged,
-        payload: out.thread,
-        error: null,
-      };
-    }
-
-    const creds = resolveLinkedInCreds(env)!;
-    const out = await publishLinkedInPost(candidate, creds, fetchFn);
-    const d1Logged = await bestEffortLog(env.DB, {
-      itemId: candidate.itemId,
-      itemType: candidate.itemType,
-      platform,
-      status: "posted",
-      externalUri: out.postId,
-      externalUrl: out.postUrl,
-      postedAt: now.toISOString(),
-    });
-    return {
-      platform,
-      configured: true,
-      status: "posted",
-      itemId: candidate.itemId,
-      externalUri: out.postId,
-      externalUrl: out.postUrl,
-      d1Logged,
-      payload: { text: out.text },
-      error: null,
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const d1Logged = await bestEffortLog(env.DB, {
-      itemId: candidate.itemId,
-      itemType: candidate.itemType,
-      platform,
-      status: "failed",
-      errorMessage: message.slice(0, 300),
-      postedAt: now.toISOString(),
-    });
-    return {
-      platform,
-      configured: true,
-      status: "failed",
-      itemId: candidate.itemId,
-      externalUri: null,
-      externalUrl: null,
-      d1Logged,
-      error: message,
-    };
-  }
-}
-
-export async function runSyndicationCycle(
-  env: SyndicateEnv,
-  options: SyndicateRunOptions = {},
-): Promise<SyndicateCycleReport> {
-  const dryRun = Boolean(options.dryRun);
-  const now = options.now ?? new Date();
-  const fetchFn = options.fetchFn ?? fetch;
-  const siteUrl = normalizeSiteUrl(env.SYNDICATE_SITE_URL);
-  const targetPlatforms: PlatformName[] =
-    options.platforms && options.platforms.length > 0
-      ? options.platforms.filter((p): p is PlatformName => (ALL_PLATFORMS as readonly string[]).includes(p))
-      : [...ALL_PLATFORMS];
-
-  const configuredMap = platformConfiguredMap(env);
-  if (!dryRun && targetPlatforms.every((p) => !configuredMap[p])) {
-    return {
-      ok: true,
-      dryRun: false,
-      candidateSource: "idle_no_platforms",
-      results: targetPlatforms.map((platform) => ({
-        platform,
-        configured: false,
-        status: "skipped_no_creds",
-        itemId: null,
-        externalUri: null,
-        externalUrl: null,
-        error: null,
-      })),
-    };
-  }
-
-  let candidates: SyndicationItem[];
-  let candidateSource: SyndicateCycleReport["candidateSource"];
-  const isManualTest = Boolean(options.testPost);
-  if (options.testPost) {
-    candidates = [normalizeTestPost(options.testPost)];
-    candidateSource = "manual_test";
-  } else {
-    const loaded = await loadSyndicationCandidates(env.DB, siteUrl, fetchFn);
-    candidates = loaded.candidates;
-    candidateSource = loaded.source;
-  }
-
-  const limit = Math.max(1, Math.min(3, Math.floor(Number(options.limit ?? 1) || 1)));
-  const allResults: PlatformPublishResult[] = [];
-
-  for (let pass = 0; pass < limit; pass++) {
-    const settled = await Promise.allSettled(
-      targetPlatforms.map((platform) =>
-        runSinglePlatform({
-          platform,
-          env,
-          candidates,
-          dryRun,
-          now: new Date(now.getTime() + pass * 1000),
-          isManualTest,
-          fetchFn,
-        }),
-      ),
-    );
-
-    let anyPosted = false;
-    for (let i = 0; i < settled.length; i++) {
-      const outcome = settled[i];
-      if (outcome.status === "fulfilled") {
-        allResults.push(outcome.value);
-        if (outcome.value.status === "posted") anyPosted = true;
-      } else {
-        allResults.push({
-          platform: targetPlatforms[i],
-          configured: configuredMap[targetPlatforms[i]],
           status: "failed",
           itemId: null,
           externalUri: null,
           externalUrl: null,
-          error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
-        });
-      }
-    }
-    if (dryRun || !anyPosted) break;
-  }
-
-  return {
-    ok: true,
-    dryRun,
-    candidateSource,
-    results: allResults,
-  };
-}
-
-export async function handleSyndicateRequest(
-  request: Request,
-  env: SyndicateEnv,
-  fetchFn: typeof fetch = fetch,
-): Promise<Response> {
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, "") || "/";
-
-  if (request.method === "GET" && path === "/health") {
-    const platforms = platformConfiguredMap(env);
-    return jsonResponse({
-      ok: true,
-      worker: "zayron-x-syndicate",
-      blueskyIdentifier: String(env.BLUESKY_IDENTIFIER ?? "").trim() || BSKY_DEFAULT_IDENTIFIER,
-      siteUrl: normalizeSiteUrl(env.SYNDICATE_SITE_URL),
-      platforms,
-    });
-  }
-
-  if (request.method === "POST" && path === "/admin/syndicate") {
-    const authorized = await verifyBearerToken(
-      request.headers.get("authorization"),
-      env.SYNDICATE_ADMIN_TOKEN,
-    );
-    if (!authorized) {
-      return jsonResponse({ ok: false, error: "unauthorized" }, 401);
-    }
-
-    let body: Record<string, unknown> = {};
-    const rawText = await request.text().catch(() => "");
-    if (rawText.trim()) {
-      try {
-        body = JSON.parse(rawText) as Record<string, unknown>;
-      } catch {
-        return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+          d1Logged: false,
+          error: `D1_DEDUPE_FAILED: ${message}`,
+        };
       }
     }
 
-    const rawPlatforms = Array.isArray(body.platforms)
-      ? body.platforms.filter((p): p is PlatformName => (ALL_PLATFORMS as readonly string[]).includes(String(p)))
-      : undefined;
-
-    let testPost: SyndicateTestPostInput | undefined;
-    if (body.testPost && typeof body.testPost === "object") {
-      const tp = body.testPost as Record<string, unknown>;
-      const title = String(tp.title ?? "").trim();
-      const targetUrl = String(tp.url ?? "").trim();
-      if (!title || !/^https?:\/\/\S+$/i.test(targetUrl)) {
-        return jsonResponse({ ok: false, error: "invalid_test_post" }, 400);
-      }
-      testPost = {
-        itemId: tp.itemId ? String(tp.itemId) : undefined,
-        title,
-        summary: String(tp.summary ?? title),
-        url: targetUrl,
-        tags: Array.isArray(tp.tags) ? tp.tags.map((t) => String(t)) : undefined,
-        imageUrl: typeof tp.imageUrl === "string" ? tp.imageUrl : null,
+    if (!candidate) {
+      return {
+        platform,
+        configured: true,
+        status: "no_candidate",
+        itemId: null,
+        externalUri: null,
+        externalUrl: null,
+        error: null,
       };
     }
 
-    const report = await runSyndicationCycle(env, {
-      dryRun: Boolean(body.dryRun),
-      platforms: rawPlatforms,
-      limit: typeof body.limit === "number" ? body.limit : 1,
-      testPost,
-      fetchFn,
-    });
-    return jsonResponse(report, 200);
+    try {
+      if (platform === "bluesky") {
+        const creds = resolveBlueskyCreds(env)!;
+        const out = await publishBlueskyPost(candidate, creds, fetchFn);
+          const d1Logged = await bestEffortLog(env.DB, {
+            itemId: candidate.itemId,
+            itemType: candidate.itemType,
+            platform,
+            status: "posted",
+            externalUri: out.atUri,
+            externalUrl: out.webUrl,
+            postedAt: now.toISOString(),
+        });
+        return {
+          platform,
+          configured: true,
+          status: "posted",
+          itemId: candidate.itemId,
+          externalUri: out.atUri,
+          externalUrl: out.webUrl,
+          d1Logged,
+          payload: out.payload,
+          error: null,
+        };
+      }
+
+      if (platform === "x") {
+        const creds = resolveXCreds(env)!;
+        const out = await publishXThread(candidate, creds, fetchFn);
+          const d1Logged = await bestEffortLog(env.DB, {
+            itemId: candidate.itemId,
+            itemType: candidate.itemType,
+            platform,
+            status: "posted",
+            externalUri: out.tweetId,
+            externalUrl: out.tweetUrl,
+            postedAt: now.toISOString(),
+        });
+        return {
+          platform,
+          configured: true,
+          status: "posted",
+          itemId: candidate.itemId,
+          externalUri: out.tweetId,
+          externalUrl: out.tweetUrl,
+          d1Logged,
+          payload: out.thread,
+          error: null,
+        };
+      }
+
+      const creds = resolveLinkedInCreds(env)!;
+      const out = await publishLinkedInPost(candidate, creds, fetchFn);
+        const d1Logged = await bestEffortLog(env.DB, {
+          itemId: candidate.itemId,
+          itemType: candidate.itemType,
+          platform,
+          status: "posted",
+          externalUri: out.postId,
+          externalUrl: out.postUrl,
+          postedAt: now.toISOString(),
+      });
+      return {
+        platform,
+        configured: true,
+        status: "posted",
+        itemId: candidate.itemId,
+        externalUri: out.postId,
+        externalUrl: out.postUrl,
+        d1Logged,
+        payload: { text: out.text },
+        error: null,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+        const d1Logged = await bestEffortLog(env.DB, {
+          itemId: candidate.itemId,
+          itemType: candidate.itemType,
+          platform,
+          status: "failed",
+          errorMessage: message.slice(0, 300),
+          postedAt: now.toISOString(),
+      });
+      return {
+        platform,
+        configured: true,
+        status: "failed",
+        itemId: candidate.itemId,
+        externalUri: null,
+        externalUrl: null,
+        d1Logged,
+        error: message,
+      };
+    }
   }
 
-  return jsonResponse({ ok: false, error: "not_found" }, 404);
-}
+  export async function runSyndicationCycle(
+    env: SyndicateEnv,
+    options: SyndicateRunOptions = {},
+  ): Promise<SyndicateCycleReport> {
+    const dryRun = Boolean(options.dryRun);
+    const now = options.now ?? new Date();
+    const fetchFn = options.fetchFn ?? fetch;
+    const siteUrl = normalizeSiteUrl(env.SYNDICATE_SITE_URL);
+    const targetPlatforms: PlatformName[] =
+      options.platforms && options.platforms.length > 0
+        ? options.platforms.filter((p): p is PlatformName => (ALL_PLATFORMS as readonly string[]).includes(p))
+        : [...ALL_PLATFORMS];
 
-const worker: ExportedHandler<SyndicateEnv> = {
-  async fetch(request, env) {
-    return handleSyndicateRequest(request, env);
-  },
-  async scheduled(_controller, env) {
-    await runSyndicationCycle(env, { dryRun: false, limit: 1 });
-  },
-};
+    const configuredMap = platformConfiguredMap(env);
+    if (!dryRun && targetPlatforms.every((p) => !configuredMap[p])) {
+      return {
+        ok: true,
+        dryRun: false,
+        candidateSource: "idle_no_platforms",
+        results: targetPlatforms.map((platform) => ({
+          platform,
+          configured: false,
+          status: "skipped_no_creds",
+          itemId: null,
+          externalUri: null,
+          externalUrl: null,
+          error: null,
+        })),
+      };
+    }
 
-export default worker;
+    let candidates: SyndicationItem[];
+    let candidateSource: SyndicateCycleReport["candidateSource"];
+    const isManualTest = Boolean(options.testPost);
+    if (options.testPost) {
+      candidates = [normalizeTestPost(options.testPost)];
+      candidateSource = "manual_test";
+    } else {
+      const loaded = await loadSyndicationCandidates(env.DB, siteUrl, fetchFn);
+      // Readiness gate: never syndicate a raw UNKNOWN / PENDING_CVSS sentinel.
+      candidates = loaded.candidates
+        .filter(isSyndicationItemReady)
+        .map((item) => ({ ...item, severity: normalizeSyndicationSeverity(item) ?? item.severity }));
+      candidateSource = loaded.source;
+    }
+
+    const limit = Math.max(1, Math.min(3, Math.floor(Number(options.limit ?? 1) || 1)));
+    const allResults: PlatformPublishResult[] = [];
+
+    for (let pass = 0; pass < limit; pass++) {
+      const settled = await Promise.allSettled(
+        targetPlatforms.map((platform) =>
+          runSinglePlatform({
+            platform,
+            env,
+            candidates,
+            dryRun,
+            now: new Date(now.getTime() + pass * 1000),
+            isManualTest,
+            fetchFn,
+          }),
+        ),
+      );
+
+      let anyPosted = false;
+      for (let i = 0; i < settled.length; i++) {
+        const outcome = settled[i];
+        if (outcome.status === "fulfilled") {
+          allResults.push(outcome.value);
+          if (outcome.value.status === "posted") anyPosted = true;
+        } else {
+          allResults.push({
+            platform: targetPlatforms[i],
+            configured: configuredMap[targetPlatforms[i]],
+            status: "failed",
+            itemId: null,
+            externalUri: null,
+            externalUrl: null,
+            error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+          });
+        }
+      }
+      if (dryRun || !anyPosted) break;
+    }
+
+    return {
+      ok: true,
+      dryRun,
+      candidateSource,
+      results: allResults,
+    };
+  }
+
+  export async function handleSyndicateRequest(
+    request: Request,
+    env: SyndicateEnv,
+    fetchFn: typeof fetch = fetch,
+  ): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (request.method === "GET" && path === "/health") {
+      const platforms = platformConfiguredMap(env);
+      return jsonResponse({
+        ok: true,
+        worker: "zayron-x-syndicate",
+        blueskyIdentifier: String(env.BLUESKY_IDENTIFIER ?? "").trim() || BSKY_DEFAULT_IDENTIFIER,
+        siteUrl: normalizeSiteUrl(env.SYNDICATE_SITE_URL),
+        platforms,
+      });
+    }
+
+    if (request.method === "POST" && path === "/admin/syndicate") {
+      const authorized = await verifyBearerToken(
+        request.headers.get("authorization"),
+        env.SYNDICATE_ADMIN_TOKEN,
+      );
+      if (!authorized) {
+        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+      }
+
+      let body: Record<string, unknown> = {};
+      const rawText = await request.text().catch(() => "");
+      if (rawText.trim()) {
+        try {
+          body = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+        }
+      }
+
+      const rawPlatforms = Array.isArray(body.platforms)
+        ? body.platforms.filter((p): p is PlatformName => (ALL_PLATFORMS as readonly string[]).includes(String(p)))
+        : undefined;
+
+      let testPost: SyndicateTestPostInput | undefined;
+      if (body.testPost && typeof body.testPost === "object") {
+        const tp = body.testPost as Record<string, unknown>;
+        const title = String(tp.title ?? "").trim();
+        const targetUrl = String(tp.url ?? "").trim();
+        if (!title || !/^https?:\/\/\S+$/i.test(targetUrl)) {
+          return jsonResponse({ ok: false, error: "invalid_test_post" }, 400);
+        }
+        testPost = {
+          itemId: tp.itemId ? String(tp.itemId) : undefined,
+          title,
+          summary: String(tp.summary ?? title),
+          url: targetUrl,
+          tags: Array.isArray(tp.tags) ? tp.tags.map((t) => String(t)) : undefined,
+          imageUrl: typeof tp.imageUrl === "string" ? tp.imageUrl : null,
+        };
+      }
+
+      const report = await runSyndicationCycle(env, {
+        dryRun: Boolean(body.dryRun),
+        platforms: rawPlatforms,
+        limit: typeof body.limit === "number" ? body.limit : 1,
+        testPost,
+        fetchFn,
+      });
+      return jsonResponse(report, 200);
+    }
+
+    return jsonResponse({ ok: false, error: "not_found" }, 404);
+  }
+
+  const worker: ExportedHandler<SyndicateEnv> = {
+    async fetch(request, env) {
+      return handleSyndicateRequest(request, env);
+    },
+    async scheduled(_controller, env) {
+      await runSyndicationCycle(env, { dryRun: false, limit: 1 });
+    },
+  };
+
+  export default worker;

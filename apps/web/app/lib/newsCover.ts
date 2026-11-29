@@ -439,7 +439,7 @@ export async function renderNewsCoverPng(spec: NewsCoverSpec): Promise<Uint8Arra
 /** Shared response for `/api/news-cover/[slug]`. */
 export async function newsCoverResponse(spec: NewsCoverSpec): Promise<Response> {
   const png = await renderNewsCoverPng(spec);
-  return new Response(png, {
+  return new Response(png as unknown as BodyInit, {
     status: 200,
     headers: {
       'content-type': 'image/png',

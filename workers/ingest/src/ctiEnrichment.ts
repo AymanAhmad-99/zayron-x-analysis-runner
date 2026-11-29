@@ -33,6 +33,13 @@ export interface CveReferenceRecord {
 
 export interface EnrichmentPatch {
   vuln_status?: string | null;
+  /** PHASE 16B — the real authoritative score, never dropped on the floor. */
+  cvss_score?: number | null;
+  cvss_vector?: string | null;
+  cvss_severity?: string | null;
+  epss_score?: number | null;
+  epss_percentile?: number | null;
+  published_at?: string | null;
   cwe_ids?: Array<{ id: string; source: string }>;
   references?: CveReferenceRecord[];
   cvss_source_provider?: string | null;
@@ -53,10 +60,55 @@ export interface ParsedEnrichment {
   facts: string[];
 }
 
-export const CTI_ENRICHMENT_PARSER_VERSION = 'cti_enrichment.v2';
+export const CTI_ENRICHMENT_PARSER_VERSION = 'cti_enrichment.v3';
 export const CISA_ADP_PROVIDER = 'CISA ADP — Vulnrichment';
 export const CVE_ORG_ORIGIN = 'https://cveawg.mitre.org/api/cve';
 export const OSV_VULN_ORIGIN = 'https://api.osv.dev/v1/vulns';
+export const NVD_CVE_ORIGIN = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
+export const FIRST_EPSS_ORIGIN = 'https://api.first.org/data/v1/epss';
+
+/** v4.0 beats v3.1 beats v3.0, and a Primary metric beats a Secondary one. */
+const METRIC_FIELDS = [
+  { key: 'cvssV4_0', version: 4 },
+  { key: 'cvssV3_1', version: 3.1 },
+  { key: 'cvssV3_0', version: 3 },
+] as const;
+
+interface MetricChoice {
+  score: number;
+  vector: string | null;
+  primary: boolean;
+  version: number;
+}
+
+function bestMetric(metrics: any[], defaultPrimary = true): MetricChoice | null {
+  const choices: MetricChoice[] = [];
+  for (const metric of asArray(metrics)) {
+    for (const field of METRIC_FIELDS) {
+      const cvss = metric?.[field.key];
+      const score = Number(cvss?.baseScore);
+      if (!Number.isFinite(score)) continue;
+      choices.push({
+        score,
+        vector: str(cvss?.vectorString),
+        primary: metric?.type ? String(metric.type).toLowerCase() === 'primary' : defaultPrimary,
+        version: field.version,
+      });
+    }
+  }
+  choices.sort((a, b) => (Number(b.primary) - Number(a.primary)) || (b.version - a.version) || (b.score - a.score));
+  return choices[0] ?? null;
+}
+
+/** FIRST standard CVSS → qualitative band (impact only). */
+export function cvssSeverity(score: number | null | undefined): string | null {
+  if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 10) return null;
+  if (score >= 9) return 'CRITICAL';
+  if (score >= 7) return 'HIGH';
+  if (score >= 4) return 'MEDIUM';
+  if (score > 0) return 'LOW';
+  return 'NONE';
+}
 /** Keyless exploit indexes whose URL alone establishes public authoring. */
 const POC_URL_HINTS = [/exploit-db\.com/i, /github\.com\/[^/]+\/[^/]*(?:poc|exploit)/i, /packetstormsecurity/i];
 
@@ -138,6 +190,18 @@ export function parseCveOrgRecord(cveId: string, payload: any): ParsedEnrichment
     }
   }
 
+  // PHASE 16B — extract the real CVSS from CNA + ADP metrics instead of only
+  // recording who published it. Primary defeats Secondary, v4.0 → v3.1 → v3.0.
+  const cnaMetric = bestMetric(cna?.metrics);
+  if (cnaMetric) {
+    patch.cvss_score = cnaMetric.score;
+    patch.cvss_vector = cnaMetric.vector;
+    patch.cvss_severity = cvssSeverity(cnaMetric.score);
+    patch.cvss_source_provider = cnaProvider;
+    patch.cvss_source_type = cnaMetric.primary ? 'Primary' : 'Secondary';
+    facts.push('cvss:cna');
+  }
+
   // CISA ADP Vulnrichment — CVSS/CWE/SSVC with explicit provider attribution.
   for (const adp of asArray(containers.adp)) {
     const provider = adpProvider(adp?.providerMetadata, adp?.title);
@@ -154,13 +218,17 @@ export function parseCveOrgRecord(cveId: string, payload: any): ParsedEnrichment
         }
       }
     }
+    // An ADP metric is secondary unless it explicitly declares `type: Primary`.
+    const adpMetric = bestMetric(adp?.metrics, false);
+    if (adpMetric && (patch.cvss_score === undefined || adpMetric.primary)) {
+      patch.cvss_score = adpMetric.score;
+      patch.cvss_vector = adpMetric.vector;
+      patch.cvss_severity = cvssSeverity(adpMetric.score);
+      patch.cvss_source_provider = provider;
+      patch.cvss_source_type = adpMetric.primary ? 'Primary' : 'Secondary';
+      facts.push(`cvss:${provider}`);
+    }
     for (const metric of asArray(adp?.metrics)) {
-      const cvss = metric?.cvssV3_1 || metric?.cvssV3_0 || metric?.cvssV4_0;
-      if (cvss && Number.isFinite(Number(cvss.baseScore))) {
-        patch.cvss_source_provider = provider;
-        patch.cvss_source_type = 'Secondary';
-        facts.push(`cvss:${provider}`);
-      }
       if (metric?.other && String(metric.other.type || '').toLowerCase() === 'ssvc') {
         const content = metric.other.content || {};
         // CISA ADP publishes SSVC options in TWO shapes: `{ name, value }` and
@@ -267,6 +335,18 @@ export function parseOsvRecordPayload(cveId: string, payload: any): ParsedEnrich
   return { patch, facts: [...new Set(facts)] };
 }
 
+function dedupeBy<T>(left: T[], right: T[], keyOf: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of [...left, ...right]) {
+    const key = keyOf(row);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(row);
+  }
+  return out;
+}
+
 /** Merge patches left-to-right without letting an empty source erase a fact. */
 export function mergeEnrichment(patches: EnrichmentPatch[]): EnrichmentPatch {
   const out: EnrichmentPatch = {};
@@ -281,7 +361,10 @@ export function mergeEnrichment(patches: EnrichmentPatch[]): EnrichmentPatch {
       }
       if (key === 'cwe_ids' || key === 'references' || key === 'poc_references') {
         const existing = (out[key] as any[] | undefined) || [];
-        out[key] = [...existing, ...(value as any[])] as any;
+        const merged = key === 'cwe_ids'
+          ? dedupeBy(existing, value as any[], (row) => String(row?.id ?? '').toUpperCase())
+          : dedupeBy(existing, value as any[], (row) => String(row?.url ?? ''));
+        out[key] = merged as any;
         continue;
       }
       if (key === 'affected_versions' || key === 'fixed_versions') {
@@ -294,8 +377,12 @@ export function mergeEnrichment(patches: EnrichmentPatch[]): EnrichmentPatch {
       if (
         (key === 'affected_vendor' ||
           key === 'affected_product' ||
+          key === 'cvss_score' ||
+          key === 'cvss_vector' ||
+          key === 'cvss_severity' ||
           key === 'cvss_source_provider' ||
           key === 'cvss_source_type' ||
+          key === 'published_at' ||
           key === 'modified_at') &&
         (out as any)[key]
       ) {
@@ -307,17 +394,96 @@ export function mergeEnrichment(patches: EnrichmentPatch[]): EnrichmentPatch {
   return out;
 }
 
+/**
+ * NVD single-CVE payload → enrichment patch.
+ *
+ * A missing NVD score is the reason 122/123 KEV rows had no CVSS at all: the
+ * earlier enrichment path read CVE.org/OSV only. NVD metrics are extracted with
+ * the same Primary-first, v4.0 → v3.1 → v3.0 preference.
+ */
+export function parseNvdCvePayload(cveId: string, payload: any): ParsedEnrichment {
+  const facts: string[] = [];
+  const patch: EnrichmentPatch = {};
+  const vuln = asArray(payload?.vulnerabilities)[0]?.cve;
+  if (!vuln || String(vuln.id || '').toUpperCase() !== cveId.toUpperCase()) {
+    return { patch, facts: ['nvd:not_found'] };
+  }
+  const metrics = vuln.metrics || {};
+  const candidates = [
+    ...asArray(metrics.cvssMetricV40).map((m: any) => ({ ...m, type: m?.type, cvss: m?.cvssData })),
+    ...asArray(metrics.cvssMetricV31).map((m: any) => ({ ...m, type: m?.type, cvss: m?.cvssData })),
+    ...asArray(metrics.cvssMetricV30).map((m: any) => ({ ...m, type: m?.type, cvss: m?.cvssData })),
+  ];
+  const ranked = candidates
+    .map((m: any) => ({
+      score: Number(m?.cvss?.baseScore),
+      vector: str(m?.cvss?.vectorString),
+      severity: str(m?.cvss?.baseSeverity) || str(m?.baseSeverity),
+      primary: String(m?.type || '').toLowerCase() === 'primary',
+      version: m?.cvss?.version ? Number(m.cvss.version) : 3.1,
+    }))
+    .filter((m) => Number.isFinite(m.score));
+  ranked.sort((a, b) => (Number(b.primary) - Number(a.primary)) || (b.version - a.version));
+  const metric = ranked[0];
+  if (metric) {
+    patch.cvss_score = metric.score;
+    patch.cvss_vector = metric.vector;
+    patch.cvss_severity = cvssSeverity(metric.score) || metric.severity;
+    patch.cvss_source_provider = 'NVD';
+    patch.cvss_source_type = metric.primary ? 'Primary' : 'Secondary';
+    facts.push('cvss:nvd');
+  }
+  const cwes: Array<{ id: string; source: string }> = [];
+  for (const weakness of asArray(vuln.weaknesses)) {
+    for (const description of asArray(weakness?.description)) {
+      const cwe = str(description?.value);
+      if (cwe && /^CWE-\d+$/i.test(cwe)) cwes.push({ id: cwe.toUpperCase(), source: 'NVD' });
+    }
+  }
+  if (cwes.length) { patch.cwe_ids = cwes; facts.push('cwe:nvd'); }
+  const refs: CveReferenceRecord[] = [];
+  for (const ref of asArray(vuln.references)) {
+    const url = str(ref?.url);
+    if (!url) continue;
+    refs.push({ url, source: 'NVD', tags: asArray(ref?.tags).map((tag) => String(tag)) });
+  }
+  if (refs.length) { patch.references = refs; facts.push('references:nvd'); }
+  const published = str(vuln.published);
+  if (published && !Number.isNaN(new Date(published).getTime())) patch.published_at = new Date(published).toISOString();
+  const modified = str(vuln.lastModified);
+  if (modified && !Number.isNaN(new Date(modified).getTime())) patch.modified_at = new Date(modified).toISOString();
+  return { patch, facts };
+}
+
+/** FIRST EPSS payload → probability + percentile for one CVE. */
+export function parseEpssResponse(cveId: string, payload: any): { epss_score: number | null; epss_percentile: number | null } {
+  const rows = asArray(payload?.data);
+  const row = rows.find((entry: any) => String(entry?.cve || '').toUpperCase() === cveId.toUpperCase());
+  if (!row) return { epss_score: null, epss_percentile: null };
+  const score = Number(row.epss);
+  const percentile = Number(row.percentile);
+  return {
+    epss_score: Number.isFinite(score) && score >= 0 && score <= 1 ? score : null,
+    epss_percentile: Number.isFinite(percentile) && percentile >= 0 && percentile <= 1 ? percentile : null,
+  };
+}
+
 async function sha256Hex(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function fetchJsonBounded(url: string, fetchFn: typeof fetch, timeoutMs: number): Promise<{ status: number; payload: any | null }> {
+async function fetchJsonBounded(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; payload: any | null }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchFn(url, { headers: { accept: 'application/json' }, signal: controller.signal });
+    const response = await fetchFn(url, { headers: { accept: 'application/json', ...headers }, signal: controller.signal });
     if (!response.ok) return { status: response.status, payload: null };
     return { status: response.status, payload: await response.json().catch(() => null) };
   } catch {
@@ -329,6 +495,32 @@ async function fetchJsonBounded(url: string, fetchFn: typeof fetch, timeoutMs: n
 
 export interface EnrichmentEnv {
   DB: any;
+  /** Optional NVD key — raises the public rate limit, never required. */
+  NVD_API_KEY?: string;
+}
+
+/**
+ * PHASE 16B — the missing-CVSS queue selector.
+ *
+ * KEV/EPSS priority orders the queue so an exploited, widely-probable CVE is
+ * scored before a long tail of unscored rows. The queue never elevates
+ * severity; it only schedules the authoritative score lookup.
+ */
+export const SELECT_MISSING_CVSS_SQL = `
+SELECT cve_id
+  FROM vulnerabilities
+ WHERE cvss_score IS NULL
+   AND cve_id LIKE 'CVE-%'
+ ORDER BY COALESCE(is_exploited_in_wild, 0) DESC, COALESCE(epss_score, 0) DESC, cve_id ASC
+ LIMIT ?`;
+
+export async function selectCvesMissingCvss(env: EnrichmentEnv, limit = 25): Promise<string[]> {
+  const bounded = Math.max(1, Math.min(Number(limit) || 25, 100));
+  const rows = await env.DB.prepare(SELECT_MISSING_CVSS_SQL).bind(bounded).all()
+    .catch(() => ({ results: [] as Array<{ cve_id?: string }> })) as { results?: Array<{ cve_id?: string }> };
+  return (rows.results || [])
+    .map((row) => String(row.cve_id || '').trim().toUpperCase())
+    .filter((id) => /^CVE-\d{4}-\d{4,}$/.test(id));
 }
 
 export interface CtiEnrichmentSummary {
@@ -354,6 +546,13 @@ UPDATE vulnerabilities SET
   -- Preserve VALIDATED if an authoritative validation record exists; otherwise default to NOT_VALIDATED.
   poc_validation = CASE WHEN vulnerabilities.poc_validation = 'VALIDATED' THEN 'VALIDATED' ELSE COALESCE(vulnerabilities.poc_validation, 'NOT_VALIDATED') END,
   poc_references_json = CASE WHEN ? IN ('', '[]') THEN poc_references_json ELSE ? END,
+  cvss_score = COALESCE(?, cvss_score),
+  cvss_vector = COALESCE(?, cvss_vector),
+  -- Severity is impact only: the CVSS band, never a KEV/EPSS elevation.
+  severity = CASE WHEN COALESCE(?, '') <> '' THEN ? ELSE severity END,
+  epss_score = COALESCE(?, epss_score),
+  epss_percentile = COALESCE(?, epss_percentile),
+  published_at = COALESCE(published_at, ?),
   in_the_wild_exploitation = CASE WHEN COALESCE(is_exploited_in_wild, 0) = 1 THEN 'CONFIRMED' ELSE COALESCE(in_the_wild_exploitation, 'UNKNOWN') END,
   modified_at = COALESCE(?, modified_at),
   last_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
@@ -400,7 +599,7 @@ async function storeSourceRecord(
 export async function enrichOneCve(
   env: EnrichmentEnv,
   cveId: string,
-  options: { fetchFn?: typeof fetch; timeoutMs?: number; persistSnapshots?: boolean } = {},
+  options: { fetchFn?: typeof fetch; timeoutMs?: number; persistSnapshots?: boolean; nvdApiKey?: string } = {},
 ): Promise<{ status: 'ENRICHED' | 'NO_SOURCE_DATA' | 'FAILED'; patch: EnrichmentPatch; facts: string[]; errors: string[] }> {
   const fetchFn = options.fetchFn || fetch;
   const timeoutMs = options.timeoutMs ?? 8_000;
@@ -437,6 +636,41 @@ export async function enrichOneCve(
     errors.push(`OSV_HTTP_${osv.status || 'TRANSPORT'}`);
   }
 
+  // NVD is the second authoritative CVSS/CWE publisher. It is fetched only after
+  // CVE.org, so the CNA/ADP metric always wins over an NVD-secondary metric.
+  const nvdUrl = `${NVD_CVE_ORIGIN}?cveId=${encodeURIComponent(cveId)}`;
+  const nvdHeaders: Record<string, string> = options.nvdApiKey ? { apiKey: options.nvdApiKey } : {};
+  const nvd = await fetchJsonBounded(nvdUrl, fetchFn, timeoutMs, nvdHeaders);
+  if (nvd.payload) {
+    const parsed = parseNvdCvePayload(cveId, nvd.payload);
+    patches.push(parsed.patch);
+    facts.push(...parsed.facts);
+    if (persist) {
+      await storeSourceRecord(env, 'nvd-api', cveId, nvdUrl, nvd.payload)
+        .catch((error: unknown) => { errors.push(`SNAPSHOT_FAILED:nvd:${String((error as Error)?.message || error).slice(0, 120)}`); });
+    }
+  } else if (nvd.status !== 404) {
+    errors.push(`NVD_HTTP_${nvd.status || 'TRANSPORT'}`);
+  }
+
+  // FIRST EPSS is probability data, not severity: it is stored as a fact and is
+  // never allowed to raise the CVSS band.
+  const epssUrl = `${FIRST_EPSS_ORIGIN}?cve=${encodeURIComponent(cveId)}`;
+  const epss = await fetchJsonBounded(epssUrl, fetchFn, timeoutMs);
+  if (epss.payload) {
+    const parsed = parseEpssResponse(cveId, epss.payload);
+    if (parsed.epss_score !== null) {
+      patches.push({ epss_score: parsed.epss_score, epss_percentile: parsed.epss_percentile });
+      facts.push('epss:first');
+    }
+    if (persist) {
+      await storeSourceRecord(env, 'first-epss', cveId, epssUrl, epss.payload)
+        .catch((error: unknown) => { errors.push(`SNAPSHOT_FAILED:epss:${String((error as Error)?.message || error).slice(0, 120)}`); });
+    }
+  } else if (epss.status !== 404) {
+    errors.push(`EPSS_HTTP_${epss.status || 'TRANSPORT'}`);
+  }
+
   const patch = mergeEnrichment(patches);
   if (Object.keys(patch).length === 0) return { status: 'NO_SOURCE_DATA', patch, facts, errors };
 
@@ -459,6 +693,13 @@ export async function enrichOneCve(
       ssvc,
       patch.public_poc_status ?? null,
       pocRefs, pocRefs,
+      patch.cvss_score ?? null,
+      patch.cvss_vector ?? null,
+      patch.cvss_severity ?? null,
+      patch.cvss_severity ?? null,
+      patch.epss_score ?? null,
+      patch.epss_percentile ?? null,
+      patch.published_at ?? null,
       patch.modified_at ?? null,
       cveId,
     ).run();
@@ -476,7 +717,7 @@ export async function enrichOneCve(
 export async function runCtiEnrichmentPass(
   env: EnrichmentEnv,
   cveIds: string[],
-  options: { fetchFn?: typeof fetch; timeoutMs?: number; limit?: number } = {},
+  options: { fetchFn?: typeof fetch; timeoutMs?: number; limit?: number; nvdApiKey?: string } = {},
 ): Promise<CtiEnrichmentSummary> {
   const summary: CtiEnrichmentSummary = { considered: 0, enriched: 0, facts: {}, errors: [], cves: [] };
   const limit = Math.max(1, Math.min(options.limit ?? cveIds.length, cveIds.length || 1));

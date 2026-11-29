@@ -22,6 +22,30 @@ max_retries = 3
 binding = "PUBLISH_QUEUE"
 queue = "zayron-publish-queue"
 
+# PHASE 16B — missing-CVSS enrichment queue. Small batches (5) keep each
+# invocation inside the subrequest budget, and five retries ride out a flaky
+# upstream before the message lands in the DLQ instead of being silently acked.
+[[queues.producers]]
+binding = "VULN_ENRICH_QUEUE"
+queue = "zayron-vuln-enrich-queue"
+
+[[queues.consumers]]
+queue = "zayron-vuln-enrich-queue"
+max_batch_size = 5
+max_batch_timeout = 30
+max_retries = 5
+dead_letter_queue = "zayron-vuln-enrich-dlq"
+
+[[queues.producers]]
+binding = "VULN_ENRICH_DLQ"
+queue = "zayron-vuln-enrich-dlq"
+
+[[queues.consumers]]
+queue = "zayron-vuln-enrich-dlq"
+max_batch_size = 5
+max_batch_timeout = 60
+max_retries = 3
+
 [ai]
 binding = "AI"
 
@@ -133,6 +157,29 @@ max_retries = 3
 [[env.preview.queues.producers]]
 binding = "PUBLISH_QUEUE"
 queue = "zayron-publish-queue-preview"
+
+# Gate 2C — PREVIEW ISOLATION. Distinct enrichment queue + DLQ names so preview
+# backfills can never drain the production enrichment backlog.
+[[env.preview.queues.producers]]
+binding = "VULN_ENRICH_QUEUE"
+queue = "zayron-vuln-enrich-queue-preview"
+
+[[env.preview.queues.consumers]]
+queue = "zayron-vuln-enrich-queue-preview"
+max_batch_size = 5
+max_batch_timeout = 30
+max_retries = 5
+dead_letter_queue = "zayron-vuln-enrich-dlq-preview"
+
+[[env.preview.queues.producers]]
+binding = "VULN_ENRICH_DLQ"
+queue = "zayron-vuln-enrich-dlq-preview"
+
+[[env.preview.queues.consumers]]
+queue = "zayron-vuln-enrich-dlq-preview"
+max_batch_size = 5
+max_batch_timeout = 60
+max_retries = 3
 
 [env.preview.vars]
 ENVIRONMENT = "preview"

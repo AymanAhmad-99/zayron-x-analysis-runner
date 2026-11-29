@@ -606,6 +606,8 @@ export interface NewsIngestResult {
   sources: Array<{ name: string; status: number | string; items: number }>;
   errors: string[];
   indexnow: string;
+  /** WebSub push result when the publisher ping ran; absent otherwise. */
+  websub?: unknown;
 }
 
 function rowValue(row: any, key: string): any {

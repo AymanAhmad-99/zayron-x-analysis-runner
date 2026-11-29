@@ -73,7 +73,9 @@ describe("PHASE 15 — Executive SOC daily briefing", () => {
     expect(html).toContain("Briefings");
     expect(html).toContain(">3</div>");
     expect(html).toContain("width=\"580\"");
-    expect(text).toContain("CISA KEV: 3 | Critical CVEs: 3 | Briefings: 3");
+    // PHASE 16B — only a true CRITICAL CVSS counts as a critical CVE; KEV is a
+    // separate exploitation badge, not a severity.
+    expect(text).toContain("CISA KEV: 3 | Critical CVEs: 1 | Briefings: 3");
   });
 
   test("4. vulnerability rows render CVE, severity badge, vendor, takeaway and advisory link", () => {
@@ -81,7 +83,9 @@ describe("PHASE 15 — Executive SOC daily briefing", () => {
       expect(html).toContain(cve);
       expect(html).toContain(`https://zayron-x.co/intelligence/vulnerabilities/${cve}`);
     }
-    expect(html).toContain("CRITICAL (KEV)");
+    expect(html).toContain("P0 · CISA KEV");
+    expect(html).toContain("Pending CVSS");
+    expect(html).not.toContain("CRITICAL (KEV)");
     expect(html).toContain("Acme · Edge Gateway");
     expect(html).toContain("Open advisory &rarr;");
     expect(html).toContain("Exploitation is confirmed in the wild.");
@@ -149,18 +153,19 @@ describe("PHASE 15 — Deterministic severity resolution", () => {
     expect(v4.source).toBe("CVSS_V4");
   });
 
-  test("11. CISA KEV elevates an unscored row to CRITICAL (KEV)", () => {
+  test("11. CISA KEV is a fact, never a severity elevation", () => {
     const resolution = resolveVulnerabilitySeverity({ severity: "UNKNOWN", is_exploited_in_wild: 1 });
-    expect(resolution.band).toBe("CRITICAL");
-    expect(resolution.label).toBe("CRITICAL (KEV)");
+    expect(resolution.band).toBe("PENDING_CVSS");
+    expect(resolution.label).toBe(PENDING_CVSS_LABEL);
     expect(resolution.kev).toBe(true);
-    expect(resolution.source).toBe("KEV");
+    expect(resolution.source).toBe("PENDING");
+    expect(resolution.pending).toBe(true);
   });
 
-  test("12. EPSS >= 0.7 without CVSS tags HIGH (Exploit Risk); lower EPSS stays pending", () => {
+  test("12. EPSS flags exploit risk but never changes the impact band", () => {
     const risky = resolveVulnerabilitySeverity({ severity: null, epss_score: 0.82 });
-    expect(risky.band).toBe("HIGH");
-    expect(risky.label).toBe("HIGH (Exploit Risk)");
+    expect(risky.band).toBe("PENDING_CVSS");
+    expect(risky.label).toBe(PENDING_CVSS_LABEL);
     expect(risky.exploit_risk).toBe(true);
     expect(resolveVulnerabilitySeverity({ severity: null, epss_score: 0.12 }).band).toBe("PENDING_CVSS");
   });
@@ -174,7 +179,8 @@ describe("PHASE 15 — Deterministic severity resolution", () => {
 
   test("14. persistedSeverity never writes UNKNOWN", () => {
     expect(persistedSeverity({ severity: "UNKNOWN" })).toBe("PENDING_CVSS");
-    expect(persistedSeverity({ severity: "", is_exploited_in_wild: 1 })).toBe("CRITICAL");
+    // PHASE 16B — KEV is an exploitation fact, never a persisted severity.
+    expect(persistedSeverity({ severity: "", is_exploited_in_wild: 1 })).toBe("PENDING_CVSS");
     expect(persistedSeverity({ severity: "HIGH" })).toBe("HIGH");
     expect(KEV_UPSERT_SQL).toContain("'PENDING_CVSS'");
     expect(KEV_UPSERT_SQL).not.toContain(", 'UNKNOWN', 1,");
@@ -227,11 +233,11 @@ describe("PHASE 15 — Deterministic category resolution", () => {
       cwe_ids_json: JSON.stringify([{ id: "CWE-502", source: "nvd" }]),
       description: "Unsafe deserialization of untrusted input.",
     });
-    expect(normalized.severity).toBe("CRITICAL");
-    expect(normalized.severity_label).toBe("CRITICAL (KEV)");
+    expect(normalized.severity).toBe("PENDING_CVSS");
+    expect(normalized.severity_label).toBe(PENDING_CVSS_LABEL);
     expect(normalized.category).toBe("Deserialization");
     expect(normalized.kev).toBe(true);
-    expect(normalized.pending_cvss).toBe(false);
+    expect(normalized.pending_cvss).toBe(true);
 
     const pending = normalizeVulnerabilityClassification({ severity: "UNKNOWN" });
     expect(pending.severity_label).toBe("Pending CVSS");

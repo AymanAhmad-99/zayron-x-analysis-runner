@@ -887,7 +887,7 @@ export async function listCanonicalFamilyHubs(db: D1Database): Promise<Canonical
     edgeCounts.set(String(row.entity_slug).toLowerCase(), Number(row.edges) || 0);
   }
   return (rows.results || [])
-    .map((row) => {
+    .map<CanonicalFamilyHubEntry | null>((row) => {
       const slug = familySlug(row.slug);
       if (!slug) return null;
       return {
@@ -895,7 +895,7 @@ export async function listCanonicalFamilyHubs(db: D1Database): Promise<Canonical
         slug,
         active_count: 0,
         last_seen: row.updated_at ?? null,
-        sources: [],
+        sources: [] as string[],
         sigma_rules: edgeCounts.get(slug) ?? 0,
         canonical: true as const,
       };

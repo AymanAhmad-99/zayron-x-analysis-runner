@@ -187,6 +187,7 @@ export * from './vulnerability/analysisAuthority';
 export * from './vulnerability/recentNvdCve';
 export * from './vulnerability/nonKevAuthorityProjection';
 export * from './vulnerability/classification';
+export * from './vulnerability/dto';
 export * from './sources/cwe_catalog';
 
 export * from './iocs/hygiene';

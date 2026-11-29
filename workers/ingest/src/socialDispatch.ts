@@ -233,14 +233,14 @@ function mapMalwareRow(row: any): SocialCandidate {
 /** Select the single highest-priority unsent candidate for a platform. */
 export async function selectSocialCandidate(db: any, platform: SocialPlatform): Promise<SocialCandidate | null> {
   const cveSql = platform === 'x' ? SELECT_X_CVE_CANDIDATE_SQL : SELECT_LINKEDIN_CVE_CANDIDATE_SQL;
-  const cveRow = await db.prepare(cveSql).first<any>().catch(() => null);
+  const cveRow = await (db.prepare(cveSql) as any).first().catch(() => null);
   if (cveRow?.cve_id) return mapCveRow(cveRow);
 
-  const newsRow = await db.prepare(SELECT_SOCIAL_NEWS_CANDIDATE_SQL).bind(platform, platform).first<any>().catch(() => null);
+  const newsRow = await (db.prepare(SELECT_SOCIAL_NEWS_CANDIDATE_SQL) as any).bind(platform, platform).first().catch(() => null);
   if (newsRow?.slug) return mapNewsRow(newsRow);
 
   if (platform === 'x') {
-    const malRow = await db.prepare(SELECT_X_MALWARE_CANDIDATE_SQL).first<any>().catch(() => null);
+    const malRow = await (db.prepare(SELECT_X_MALWARE_CANDIDATE_SQL) as any).first().catch(() => null);
     if (malRow?.id) return mapMalwareRow(malRow);
   }
   return null;

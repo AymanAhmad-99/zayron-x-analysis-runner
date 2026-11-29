@@ -7,7 +7,7 @@
  */
 
 export interface OgSeverityBand {
-  key: 'critical' | 'high' | 'medium' | 'low';
+  key: 'critical' | 'high' | 'medium' | 'low' | 'pending';
   label: string;
   accentHex: string;
 }
@@ -16,6 +16,10 @@ const CRITICAL: OgSeverityBand = { key: 'critical', label: 'CRITICAL ADVISORY', 
 const HIGH: OgSeverityBand = { key: 'high', label: 'HIGH SEVERITY ADVISORY', accentHex: '#F97316' };
 const MEDIUM: OgSeverityBand = { key: 'medium', label: 'MEDIUM SEVERITY ADVISORY', accentHex: '#EAB308' };
 const LOW: OgSeverityBand = { key: 'low', label: 'LOW / MONITOR ADVISORY', accentHex: '#94A3B8' };
+// PHASE 16B — an unscored advisory is neither critical nor low. The card says so.
+const PENDING: OgSeverityBand = { key: 'pending', label: 'PENDING CVSS ADVISORY', accentHex: '#94A3B8' };
+/** Exploitation is a SEPARATE badge, never an impact-severity rewrite. */
+export const OG_KEV_BADGE = 'P0 · CISA KEV';
 
 function numeric(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
@@ -39,16 +43,25 @@ export function hexToRgb(hex: string): [number, number, number] {
 }
 
 /**
- * Severity band. CISA KEV membership alone is enough for CRITICAL: an actively
- * exploited advisory is never presented as anything softer, whatever its CVSS.
- * CVSS 4.7 is MEDIUM and can never render as CRITICAL.
+ * Impact severity from CVSS ONLY.
+ *
+ * PHASE 16B — KEV membership no longer promotes a card to CRITICAL. A CVSS 5.3
+ * KEV advisory is MEDIUM; an unscored KEV advisory is PENDING CVSS. Exploitation
+ * is carried by {@link OG_KEV_BADGE} beside the honest severity statement.
  */
-export function ogSeverityBand(input: { cvss?: unknown; kev?: boolean }): OgSeverityBand {
+export function ogSeverityBand(input: { cvss?: unknown }): OgSeverityBand {
   const cvss = numeric(input?.cvss);
-  if (input?.kev === true || (cvss !== null && cvss >= 9)) return CRITICAL;
-  if (cvss !== null && cvss >= 7) return HIGH;
-  if (cvss !== null && cvss >= 4) return MEDIUM;
-  return LOW;
+  if (cvss === null) return PENDING;
+  if (cvss >= 9) return CRITICAL;
+  if (cvss >= 7) return HIGH;
+  if (cvss >= 4) return MEDIUM;
+  if (cvss > 0) return LOW;
+  return PENDING;
+}
+
+/** Full badge line: `P0 · CISA KEV  ·  MEDIUM SEVERITY ADVISORY`. */
+export function ogBadgeLine(band: OgSeverityBand, kev: boolean): string {
+  return kev ? `${OG_KEV_BADGE}   ·   ${band.label}` : band.label;
 }
 
 /**

@@ -50,7 +50,13 @@ export interface KevEntry {
   dateAdded: string | null;
   dueDate: string | null;
   ransomware: string | null;
+  /** The catalog's own vendor-defined mitigation guidance. */
+  requiredAction: string | null;
+  /** The catalog's `notes` field when it is a real advisory URL. */
+  notesUrl: string | null;
 }
+
+const URL_PATTERN = /^https?:\/\/\S+$/i;
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -81,6 +87,8 @@ export function selectKevEntries(json: unknown, limit = CISA_KEV_MAX_ENTRIES): K
       dateAdded: DATE.test(String(record?.dateAdded ?? '')) ? String(record?.dateAdded) : null,
       dueDate: DATE.test(String(record?.dueDate ?? '')) ? String(record?.dueDate) : null,
       ransomware: text(record?.knownRansomwareCampaignUse, 40),
+      requiredAction: text(record?.requiredAction, 500),
+      notesUrl: URL_PATTERN.test(String(record?.notes ?? '').trim()) ? String(record?.notes).trim() : null,
     });
   }
   return entries
@@ -92,13 +100,13 @@ export const KEV_UPSERT_SQL = `
   INSERT INTO vulnerabilities (
     id, cve_id, title, description, severity, is_exploited_in_wild,
     affected_vendor, affected_product, published_at,
-    kev_due_date, kev_date_added, known_ransomware_campaign_use,
+    kev_due_date, kev_date_added, known_ransomware_campaign_use, references_json,
     provenance_state, provenance_source, provenance_updated_at,
     created_at, updated_at
   ) VALUES (
     ?, ?, ?, ?, 'PENDING_CVSS', 1,
     ?, ?, ?,
-    ?, ?, ?,
+    ?, ?, ?, ?,
     'AUTHORITATIVE_VERIFIED', 'cisa-kev', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
     strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
   )
@@ -112,6 +120,11 @@ export const KEV_UPSERT_SQL = `
     kev_due_date = COALESCE(excluded.kev_due_date, vulnerabilities.kev_due_date),
     kev_date_added = COALESCE(excluded.kev_date_added, vulnerabilities.kev_date_added),
     known_ransomware_campaign_use = COALESCE(excluded.known_ransomware_campaign_use, vulnerabilities.known_ransomware_campaign_use),
+    -- The KEV catalog is authoritative for its own mitigation guidance; never
+    -- drop it on the floor while the row still has no references.
+    references_json = CASE
+      WHEN COALESCE(vulnerabilities.references_json, '') IN ('', '[]') THEN excluded.references_json
+      ELSE vulnerabilities.references_json END,
     affected_vendor = COALESCE(NULLIF(vulnerabilities.affected_vendor, ''), excluded.affected_vendor),
     affected_product = COALESCE(NULLIF(vulnerabilities.affected_product, ''), excluded.affected_product),
     description = COALESCE(NULLIF(vulnerabilities.description, ''), excluded.description),
@@ -127,11 +140,31 @@ export const KEV_UPSERT_SQL = `
      OR vulnerabilities.kev_due_date IS NOT COALESCE(excluded.kev_due_date, vulnerabilities.kev_due_date)
      OR vulnerabilities.kev_date_added IS NOT COALESCE(excluded.kev_date_added, vulnerabilities.kev_date_added)
      OR vulnerabilities.known_ransomware_campaign_use IS NOT COALESCE(excluded.known_ransomware_campaign_use, vulnerabilities.known_ransomware_campaign_use)
+     OR (COALESCE(vulnerabilities.references_json, '') IN ('', '[]')
+         AND excluded.references_json IS NOT NULL
+         AND excluded.references_json <> '[]')
      OR (NULLIF(vulnerabilities.affected_vendor, '') IS NULL AND excluded.affected_vendor IS NOT NULL)
      OR (NULLIF(vulnerabilities.affected_product, '') IS NULL AND excluded.affected_product IS NOT NULL)
      OR (NULLIF(vulnerabilities.description, '') IS NULL AND excluded.description IS NOT NULL)
      OR COALESCE(vulnerabilities.provenance_state, '') IN ('', 'UNVERIFIED')
      OR vulnerabilities.provenance_source IS NULL`;
+
+/** KEV facts as references: the notes URL plus its own required action. */
+export function kevReferencesJson(entry: KevEntry): string {
+  const references: Array<{ url: string; source: string; tags: string[]; title?: string | null }> = [];
+  if (entry.notesUrl) {
+    references.push({ url: entry.notesUrl, source: 'cisa-kev', tags: ['kev', 'vendor-advisory'] });
+  }
+  if (entry.requiredAction) {
+    references.push({
+      url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+      source: 'cisa-kev',
+      tags: ['kev', 'required-action'],
+      title: entry.requiredAction,
+    });
+  }
+  return references.length > 0 ? JSON.stringify(references) : '[]';
+}
 
 export interface CisaKevSummary {
   status: 'OK' | 'SKIPPED' | 'SLOT_ONLY';
@@ -218,6 +251,7 @@ export async function runCisaKevBackfill(
       entry.dueDate,
       entry.dateAdded,
       entry.ransomware,
+      kevReferencesJson(entry),
     ),
   );
 

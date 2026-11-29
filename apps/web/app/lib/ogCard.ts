@@ -294,7 +294,7 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
 async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new CompressionStream('deflate-raw');
   const writer = stream.writable.getWriter();
-  void writer.write(bytes);
+  void writer.write(bytes as unknown as BufferSource);
   void writer.close();
   const buffer = await new Response(stream.readable).arrayBuffer();
   return new Uint8Array(buffer);
@@ -425,7 +425,7 @@ export async function renderOgCardPng(spec: OgCardSpec): Promise<Uint8Array> {
 /** Shared response for the three card routes. */
 export async function ogCardResponse(spec: OgCardSpec): Promise<Response> {
   const png = await renderOgCardPng(spec);
-  return new Response(png, {
+  return new Response(png as unknown as BodyInit, {
     status: 200,
     headers: {
       'content-type': 'image/png',

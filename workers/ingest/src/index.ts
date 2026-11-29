@@ -30,7 +30,7 @@ import { checkAIAvailability } from './aiAvailability';
 import { assessExploitationEvidence } from './exploitationEvidence';
 import { filterSaneHashes } from './hashSanity';
 import { runAuthoritativeVulnIngest } from './authoritativeVulnIngest';
-import { runCtiEnrichmentPass } from './ctiEnrichment';
+import { runCtiEnrichmentPass, selectCvesMissingCvss } from './ctiEnrichment';
 import { authoritativeCronEnabled, runAuthoritativePulse } from './authoritativePulse';
 import { runStrategicPass } from './strategicCveAnalysis';
 import { runTelegramDispatchPass } from './telegramDispatch';
@@ -60,6 +60,9 @@ export interface Env {
   NEWS_INGEST_ENABLED?: string;
   INDEXNOW_KEY?: string;
   INGEST_QUEUE?: Queue;
+  /** PHASE 16B — bounded missing-CVSS enrichment queue + its DLQ. */
+  VULN_ENRICH_QUEUE?: Queue;
+  VULN_ENRICH_DLQ?: Queue;
   STORAGE?: R2Bucket;
   AI?: any;
   VECTORIZE?: any;
@@ -293,6 +296,66 @@ async function persistEvidence(env: Env, input: {
   ).bind(input.eventId, input.sourceMessageId, input.type, input.url || null, input.snippet || null).first<{ id: string }>();
   if (!row?.id) throw new Error('Evidence persistence returned no canonical row');
   return row.id;
+}
+
+/** PHASE 16B — queue identity helpers (preview names are distinct). */
+export function isVulnEnrichQueue(name?: string): boolean {
+  return /^zayron-vuln-enrich-queue(?:-preview)?$/.test(String(name || ''));
+}
+
+export function isVulnEnrichDlq(name?: string): boolean {
+  return /^zayron-vuln-enrich-dlq(?:-preview)?$/.test(String(name || ''));
+}
+
+/**
+ * PHASE 16B — the missing-CVSS enrichment consumer.
+ *
+ * Each message is one CVE. A row that still has no source data is acked (the
+ * authorities had nothing to add; retrying cannot change that), while a
+ * transport/persistence failure is retried until the configured maximum and
+ * then written to the DLQ. It is never silently acked on exhaustion.
+ */
+async function handleVulnEnrichBatch(
+  batch: MessageBatch<{ cve_id?: string }>,
+  env: Env,
+  queueName: string,
+): Promise<void> {
+  const isDeadLetter = isVulnEnrichDlq(queueName);
+  for (const msg of batch.messages) {
+    const cveId = String((msg.body as { cve_id?: string })?.cve_id || '').trim().toUpperCase();
+    if (isDeadLetter) {
+      console.error(JSON.stringify({ type: 'VULN_ENRICH_DLQ', cve_id: cveId || null, attempts: msg.attempts }));
+      msg.ack();
+      continue;
+    }
+    if (!/^CVE-\d{4}-\d{4,}$/.test(cveId)) {
+      console.warn(JSON.stringify({ type: 'VULN_ENRICH_INVALID_ID', cve_id: cveId || null }));
+      msg.ack();
+      continue;
+    }
+    try {
+      const outcome = await runCtiEnrichmentPass(env as any, [cveId], {
+        limit: 1,
+        nvdApiKey: env.NVD_API_KEY,
+      });
+      console.log(JSON.stringify({ type: 'VULN_ENRICH_MESSAGE', cve_id: cveId, enriched: outcome.enriched, errors: outcome.errors.length }));
+      msg.ack();
+    } catch (error) {
+      const message = String((error as Error)?.message || error).slice(0, 200);
+      if ((msg.attempts || 1) < 5) {
+        console.warn(JSON.stringify({ type: 'VULN_ENRICH_RETRY', cve_id: cveId, attempts: msg.attempts, error: message }));
+        msg.retry({ delaySeconds: Math.min(60 * (msg.attempts || 1), 300) });
+        continue;
+      }
+      // Exhausted: preserve the failure in the DLQ rather than dropping it.
+      if (env.VULN_ENRICH_DLQ) {
+        await env.VULN_ENRICH_DLQ.send({ cve_id: cveId, error: message, attempts: msg.attempts })
+          .catch((dlqError: unknown) => console.error(JSON.stringify({ type: 'VULN_ENRICH_DLQ_SEND_FAILED', cve_id: cveId, error: String(dlqError).slice(0, 200) })));
+      }
+      console.error(JSON.stringify({ type: 'VULN_ENRICH_EXHAUSTED', cve_id: cveId, attempts: msg.attempts, error: message }));
+      msg.ack();
+    }
+  }
 }
 
 const ingestHandlers = {
@@ -603,6 +666,13 @@ const ingestHandlers = {
     }
   },
   async queue(batch: MessageBatch<IngestionMessagePayload>, env: Env, ctx?: ExecutionContext): Promise<void> {
+    // PHASE 16B — the enrichment queue has its own handler: it must never be
+    // mistaken for a generic ingestion message, and its exhausted retries land
+    // in the DLQ instead of being dropped.
+    const queueName = String((batch as { queue?: string }).queue || '');
+    if (isVulnEnrichQueue(queueName) || isVulnEnrichDlq(queueName)) {
+      return handleVulnEnrichBatch(batch as MessageBatch<any>, env, queueName);
+    }
     const isFrozen = env.LEGACY_FREEZE === 'true';
     const messages = batch.messages.slice(0, 20);
     const activeMessages = isFrozen
@@ -1824,7 +1894,9 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
     // PHASE 9C-MAIL-PRO — operator-only, single-recipient Brevo digest preview.
     // Never sends to a subscriber and never marks anyone as sent.
     const isEmailDigestTest = url.pathname === '/internal/email-digest-test';
-    if (!isStrategic && !isEnrichment && !isTelegramDispatch && !isIocIngest && !isPocSync && !isCisaKevSync && !isRadarBackfill && !isNewsIngest && !isEmailDigestTest && url.pathname !== '/internal/authoritative-cve-ingest') {
+    // PHASE 16B — enqueue every authoritative row still missing a CVSS score.
+    const isVulnEnrichBackfill = url.pathname === '/internal/vuln-enrich-backfill';
+    if (!isStrategic && !isEnrichment && !isTelegramDispatch && !isIocIngest && !isPocSync && !isCisaKevSync && !isRadarBackfill && !isNewsIngest && !isEmailDigestTest && !isVulnEnrichBackfill && url.pathname !== '/internal/authoritative-cve-ingest') {
       return new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404, headers: { 'content-type': 'application/json' } });
     }
     if (request.method !== 'POST') {
@@ -1835,7 +1907,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
       // pass. It is never a public write trigger — it requires the operator
       // bearer token AND an open authoritative pulse. The ingestion write route
       // stays Preview-only, and no legacy path becomes reachable.
-      if (!isStrategic && !isEnrichment && !isTelegramDispatch && !isIocIngest && !isPocSync && !isCisaKevSync && !isRadarBackfill && !isNewsIngest && !isEmailDigestTest) {
+      if (!isStrategic && !isEnrichment && !isTelegramDispatch && !isIocIngest && !isPocSync && !isCisaKevSync && !isRadarBackfill && !isNewsIngest && !isEmailDigestTest && !isVulnEnrichBackfill) {
         return new Response(JSON.stringify({ error: 'NOT_AVAILABLE_IN_PRODUCTION' }), { status: 403, headers: { 'content-type': 'application/json' } });
       }
       if (this.env.AUTHORITATIVE_CVE_CRON_ENABLED !== 'true') {
@@ -1936,6 +2008,44 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
         : null;
       return new Response(JSON.stringify({ enrichment, strategic }, null, 0), {
         status: enrichment.enriched > 0 || (strategic && strategic.generated > 0) ? 200 : 202,
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      });
+    }
+
+    // PHASE 16B operator hook — enqueue the missing-CVSS backlog in bounded
+    // batches. Body: { cves?: string[], limit?: number }. Without a queue
+    // binding the same bounded set is enriched inline, so the route still works.
+    if (isVulnEnrichBackfill) {
+      let body: { cves?: string[]; limit?: number } = {};
+      try {
+        body = JSON.parse(new TextDecoder().decode(await request.arrayBuffer())) as typeof body;
+      } catch { /* empty body → defaults below */ }
+      const limit = Number.isFinite(body.limit) && Number(body.limit) > 0 ? Math.min(Number(body.limit), 100) : 25;
+      const explicit = Array.isArray(body.cves)
+        ? body.cves.map((id) => String(id).trim().toUpperCase()).filter((id) => /^CVE-\d{4}-\d{4,}$/.test(id))
+        : [];
+      const targets = explicit.length > 0 ? explicit.slice(0, limit) : await selectCvesMissingCvss(this.env as any, limit);
+      if (targets.length === 0) {
+        return new Response(JSON.stringify({ status: 'NOTHING_TO_DO', queued: 0, cves: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        });
+      }
+      if (this.env.VULN_ENRICH_QUEUE) {
+        for (const cveId of targets) {
+          await this.env.VULN_ENRICH_QUEUE.send({ cve_id: cveId });
+        }
+        return new Response(JSON.stringify({ status: 'QUEUED', queued: targets.length, cves: targets }), {
+          status: 202,
+          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        });
+      }
+      const enrichment = await runCtiEnrichmentPass(this.env as any, targets, {
+        limit,
+        nvdApiKey: this.env.NVD_API_KEY,
+      });
+      return new Response(JSON.stringify({ status: 'ENRICHED_INLINE', queued: 0, enrichment }), {
+        status: 200,
         headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
       });
     }

@@ -113,10 +113,10 @@ export async function sendDigestPreview(
          FROM vulnerabilities
         WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'
           AND is_exploited_in_wild = 1
-          AND COALESCE(updated_at, created_at) >= ?
+          AND COALESCE(kev_date_added, substr(created_at, 1, 10)) >= ?
         ORDER BY COALESCE(cvss_score, 0) DESC LIMIT 6`,
     )
-      .bind(sinceIso)
+      .bind(sinceIso.slice(0, 10))
       .all()
       .catch(() => ({ results: [] })),
     env.DB.prepare(
@@ -239,10 +239,10 @@ export async function runEmailDigestPass(
          FROM vulnerabilities
         WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'
           AND is_exploited_in_wild = 1
-          AND COALESCE(updated_at, created_at) >= ?
+          AND COALESCE(kev_date_added, substr(created_at, 1, 10)) >= ?
         ORDER BY COALESCE(cvss_score, 0) DESC LIMIT 6`,
     )
-      .bind(sinceIso)
+      .bind(sinceIso.slice(0, 10))
       .all()
       .catch(() => ({ results: [] })),
     env.DB.prepare(

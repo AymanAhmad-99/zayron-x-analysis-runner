@@ -42,7 +42,7 @@ export default async function IntelligencePage() {
   const vulnTotal = vulnsRes.data?.total ?? vulns.length;
   const radarSummary = radarRes.data?.summary;
   const actors = actorsRes.data?.items ?? [];
-  const actorsTotal = actorsRes.data?.total ?? actors.length;
+  const actorsTotal = actorsRes.data?.meta?.total ?? actors.length;
   const advisories = advisoriesRes.data ?? [];
   const newsItems = newsRes.data?.items ?? [];
   const vendors = vendorsRes.data?.items ?? [];
@@ -168,7 +168,7 @@ export default async function IntelligencePage() {
             >
               <span>{actor.mitre_id || "ATT&CK"}</span>
               <strong>{actor.name}</strong>
-              <small>{actor.cve_count} CVEs · {actor.technique_count} techniques · {actor.live_c2_count} C2</small>
+              <small>{actor.linked_cve_count} CVEs · {actor.technique_count} techniques · {actor.live_c2_count} C2</small>
             </a>
           ))}
         </div>
@@ -206,7 +206,7 @@ export default async function IntelligencePage() {
         <div className="shell-records">
           {advisories.map((dossier) => (
             <article key={dossier.report_id} className="shell-record-row">
-              <span>{dossier.ecosystem.toUpperCase()} ADVISORY</span>
+              <span>{String(dossier.ecosystem ?? "malware").toUpperCase()} ADVISORY</span>
               <h3>
                 <a href={`/intelligence/malware/advisories/${encodeURIComponent(dossier.report_id)}`} style={{ color: "inherit", textDecoration: "none" }}>
                   {dossier.title}

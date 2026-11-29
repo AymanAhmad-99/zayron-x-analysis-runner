@@ -1,7 +1,7 @@
 import { VULNERABILITY_INTELLIGENCE_TYPE } from "./taxonomy";
 import { apiFetch, getApiBaseUrl } from "./siteConfig";
 import { projectVulnerabilityReportPublicRead, type AnalysisAvailability, type AuthoritativeAdvisory, type ReportIntegrityInput } from "../../../../packages/intelligence/src/vulnerability/reportIntegrity";
-import { normalizeVulnerabilityClassification } from "../../../../packages/intelligence/src/vulnerability/classification";
+import { buildVulnerabilityDto } from "../../../../packages/intelligence/src/vulnerability/dto";
 
 /** EPSS is a probability in [0, 1]; sentinels, partial numbers and non-finite values are unavailable. */
 export function formatEpss(epss?: { score?: unknown; percentile?: unknown; status?: unknown }) {
@@ -23,7 +23,33 @@ export type ApiState = "success" | "empty" | "not_found" | "error";
 export interface ApiResult<T> { state: ApiState; data: T | null; error?: string; }
 export interface IntelligenceRecord { id: string; title?: string; summary?: string; severity?: string; status?: string; confidence?: number; type?: string; updatedAt?: string; }
 export interface IntelligenceList { items: IntelligenceRecord[]; total?: number; nextCursor?: string | null; }
-export interface VulnerabilityRecord { id?: string; intelligence_id?: string; title?: string; summary?: string; severity?: string; severity_band?: string; category?: string; confidence?: number | Record<string, unknown>; status?: string; source_title?: string; source_id?: string; updated_at?: string; created_at?: string; affected_vendor?: string; affected_product?: string; }
+export interface VulnerabilityRecord {
+  id?: string;
+  intelligence_id?: string;
+  title?: string;
+  summary?: string;
+  severity?: string;
+  severity_band?: string;
+  /** PHASE 16B — separated exploitation facts, never folded into severity. */
+  priority?: string;
+  kev?: boolean;
+  exploitation?: { kev_listed?: boolean; epss_score?: number | null; has_poc?: boolean };
+  contributing_sources?: string[];
+  completeness_confidence?: number;
+  unknowns?: string[];
+  category?: string;
+  confidence?: number | Record<string, unknown>;
+  status?: string;
+  source_title?: string;
+  source_id?: string;
+  updated_at?: string;
+  modified_at?: string;
+  published_at?: string;
+  kev_date_added?: string;
+  created_at?: string;
+  affected_vendor?: string;
+  affected_product?: string;
+}
 export interface VulnerabilityList { items: VulnerabilityRecord[]; total: number; limit: number; offset: number; }
 export interface MalwareRecord { id?: string; intelligence_id?: string; title?: string; summary?: string; intelligence_type?: string; categories?: unknown[]; subcategories?: unknown[]; entities?: unknown[]; severity?: string; confidence?: number | Record<string, unknown>; status?: string; source_title?: string; source_id?: string; created_at?: string; updated_at?: string; }
 export interface ExploitRecord extends MalwareRecord { vulnerability_id?: string; vulnerability_ids?: string[]; cve?: string; cves?: string[]; }
@@ -689,7 +715,7 @@ export async function getVulnerabilityDetail(id: string): Promise<ApiResult<Vuln
       if (vulnPayload.data) {
         const d = vulnPayload.data;
         const cveId = (d.cve_id as string) || (d.id as string) || id;
-        const isExploited = Boolean(d.is_exploited_in_wild);
+        const dto = buildVulnerabilityDto(d);
         return {
           state: "success",
           data: {
@@ -697,13 +723,16 @@ export async function getVulnerabilityDetail(id: string): Promise<ApiResult<Vuln
             title: (d.title as string) || `${cveId} Security Advisory`,
             summary: (d.description as string) || `Authoritative intelligence advisory for ${cveId}`,
             body: (d.description as string) || `Authoritative intelligence advisory for ${cveId}`,
-            severity: normalizeVulnerabilityClassification(d).severity_label,
+            severity: dto.severity_label,
             // Wave 4B — pass the API value through; never synthesize a score.
             confidence: typeof d.confidence === 'number' ? d.confidence : undefined,
             // PHASE 9A (F8) — storage value mapped to English for display.
-            status: isExploited ? 'Exploited in Wild' : 'Verified',
-            source_id: 'cisa-kev',
-            source_title: 'CISA Known Exploited Vulnerabilities',
+            status: dto.exploitation.kev_listed ? 'Exploited in Wild' : 'Verified',
+            // PHASE 16B — real attribution only; never stamp cisa-kev on a non-KEV row.
+            source_id: (d.provenance_source as string) || undefined,
+            source_title: dto.contributing_sources.length
+              ? dto.contributing_sources.join(' / ')
+              : (d.provenance_source as string) || undefined,
             created_at: (d.created_at as string) || undefined,
             updated_at: (d.updated_at as string) || (d.created_at as string) || undefined,
             published_at: (d.published_at as string) || undefined,
@@ -778,10 +807,9 @@ export async function getVulnerabilities(params: { limit?: number; offset?: numb
     const rawItems = Array.isArray(payload.data) ? payload.data : [];
     const items: VulnerabilityRecord[] = rawItems.map((r) => {
         const cveId = (r.cve_id as string) || (r.id as string) || "";
-        const isExploited = Boolean(r.is_exploited_in_wild);
-        // PHASE 15 — normalize the stored row at the read boundary. Zero extra
-        // D1 reads: the classifier only uses fields already in `r`.
-        const classification = normalizeVulnerabilityClassification(r);
+        // PHASE 16B — one canonical DTO at the read boundary. Zero extra D1
+        // reads: every field is derived from the row the API already returned.
+        const classification = buildVulnerabilityDto(r);
         return {
           id: cveId,
           intelligence_id: cveId,
@@ -793,13 +821,25 @@ export async function getVulnerabilities(params: { limit?: number; offset?: numb
         summary: (r.description as string) || "",
         severity: classification.severity_label,
         severity_band: classification.severity,
-        category: classification.category,
+        priority: classification.priority,
+        kev: classification.kev,
+        exploitation: classification.exploitation,
+        contributing_sources: classification.contributing_sources,
+        completeness_confidence: classification.completeness_confidence,
+        unknowns: classification.unknowns,
+        category: classification.threat_category,
         // Wave 4B — no client-side confidence synthesis. The API either returned a
         // confidence or it did not; a derived score is fabricated authority.
         confidence: typeof r.confidence === "number" ? r.confidence : undefined,
-        status: isExploited ? "Exploited in Wild" : "Verified",
-        source_title: "CISA KEV",
-        source_id: "cisa-kev",
+        status: classification.exploitation.kev_listed ? "Exploited in Wild" : "Verified",
+        // PHASE 16B — the actual contributing sources, never a blanket CISA KEV label.
+        source_title: classification.contributing_sources.length
+          ? classification.contributing_sources.join(' / ')
+          : (r.provenance_source as string) || undefined,
+        source_id: (r.provenance_source as string) || undefined,
+        published_at: (r.published_at as string) || undefined,
+        modified_at: (r.modified_at as string) || undefined,
+        kev_date_added: (r.kev_date_added as string) || undefined,
         created_at: (r.created_at as string) || undefined,
         updated_at: (r.updated_at as string) || (r.created_at as string) || undefined,
       };

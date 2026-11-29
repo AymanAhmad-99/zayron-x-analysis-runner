@@ -92,12 +92,7 @@ export default async function VendorsPage({ searchParams }: Props) {
       {page > 1 ? <link rel="prev" href={`${site}${vendorPageUrl(page - 1)}`} /> : null}
       {page < totalPages ? <link rel="next" href={`${site}${vendorPageUrl(page + 1)}`} /> : null}
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(graph).replace(/</g, "\\u003c") }} />
-      {result.state === "error" ? (
-        <div className="workspace-state">
-          <strong>VENDOR INDEX TEMPORARILY UNAVAILABLE</strong>
-          <span>The hub index could not be read. This is a transient failure, not an empty catalog.</span>
-        </div>
-      ) : allItems.length === 0 ? (
+      {allItems.length === 0 ? (
         <div className="workspace-state">
           <strong>NO VERIFIED VENDOR HUBS</strong>
           <span>No authoritative CVE is currently published.</span>
