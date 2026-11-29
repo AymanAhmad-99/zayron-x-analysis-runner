@@ -5420,7 +5420,23 @@ const worker = {
         // Reports must come from D1 or the collector. No in-memory report fabrication.
 
         // 3. Fallback to Telegram Collector DO
-        if (env.TELEGRAM_COLLECTOR_SERVICE) {
+        // PHASE 16D.2 — a canonical verified CVE row is authoritative for this
+        // detail DTO. The collector fallback used to answer first and stripped
+        // `index_tier`/`related_news`, so a dossier-less Tier-1 CVE was rendered
+        // as a Tier-2 noindex stub even though it is published in the sitemap.
+        let canonicalCveExists = false;
+        if (/^CVE-\d{4}-\d{4,19}$/i.test(cleanId)) {
+          canonicalCveExists = Boolean(
+            await env.DB.prepare(
+              "SELECT 1 AS ok FROM vulnerabilities WHERE cve_id = ? AND provenance_state = 'AUTHORITATIVE_VERIFIED' LIMIT 1"
+            )
+              .bind(cleanId.toUpperCase())
+              .first()
+              .catch(() => null),
+          );
+        }
+
+        if (!canonicalCveExists && env.TELEGRAM_COLLECTOR_SERVICE) {
           try {
             const doResp = await env.TELEGRAM_COLLECTOR_SERVICE.fetch(`https://collector/intelligence/${encodeURIComponent(cleanId)}`);
             if (doResp.status === 200) {
@@ -5572,6 +5588,10 @@ const worker = {
               updated_at: eventRow?.updated_at || vulnRow?.updated_at,
               first_seen_at: eventRow?.first_seen_at || vulnRow?.published_at,
               published_at: eventRow?.first_seen_at || vulnRow?.published_at || eventRow?.created_at,
+              // PHASE 16D.2 — the strict tier and the bounded reverse feed are
+              // part of the canonical detail contract on THIS path too.
+              index_tier: Number(vulnRow?.index_tier) === 1 ? 1 : 2,
+              related_news: isCve ? await loadRelatedNews(env.DB, 'cve', upperCve).catch(() => []) : [],
               // Authoritative source facts a public page may render without any
               // analyst assessment. Null when the row has no verified fact.
               public_advisory: buildAuthoritativeAdvisory(vulnRow),
@@ -6030,6 +6050,10 @@ const worker = {
             items = projectSitemapItems((rows.results ?? []) as Array<Record<string, unknown>>);
             const countRow = (counted.results?.[0] ?? {}) as { total?: number };
             total = Number(countRow.total ?? items.length);
+          }
+          // PHASE 16D.2 — an out-of-range shard is a 404, never an empty 200.
+          if (page > 1 && items.length === 0) {
+            return errorResponse('Sitemap shard not found', 404, 'NOT_FOUND');
           }
           return sitemapJson({ items, page, limit, has_more: offset + items.length < total });
         } catch (dbErr: any) {

@@ -53,6 +53,8 @@ import {
   PUBLIC_VULNERABILITY_HTML_CACHE_CONTROL,
   vulnerabilityHtmlCacheControl,
 } from "../../apps/web/app/lib/ssrCachePolicy";
+import { buildVulnerabilityDto } from "../../packages/intelligence/src/vulnerability/dto";
+import { GET as sitemapShardGET } from "../../apps/web/app/sitemaps/[shard]/route";
 
 /* ── 1. strict index_tier (the real SQL, not a string assertion) ─────────── */
 
@@ -669,5 +671,66 @@ describe("PHASE 16D.1 remediation contracts", () => {
     expect(scored.hard_failed).toBe(1);
     expect(scored.results[0].gates.date).toBe(false);
     expect(scored.results[0].failures).toContain("DATE_MODIFIED_SPOOFED");
+  });
+});
+
+/* ── 8. 16D.2 — dossier-less Tier-1 detail & empty shard 404 ─────────────── */
+
+describe("PHASE 16D.2 dossier-less CVE detail", () => {
+  test("the canonical DTO keeps index_tier 1 for a verified row with no dossier", () => {
+    const dto = buildVulnerabilityDto({
+      cve_id: "CVE-2026-116141",
+      provenance_state: "AUTHORITATIVE_VERIFIED",
+      index_tier: 1,
+      description: "Policy bypass in the UHDR decoder.",
+      affected_vendor: "ImageMagick",
+      cvss_score: 5.3,
+      cwe_ids_json: '["CWE-400"]',
+    });
+    expect(dto.index_tier).toBe(1);
+  });
+
+  test("the collector fallback can no longer answer before a verified CVE row", () => {
+    const api = readFileSync("workers/api/src/index.ts", "utf8");
+    // The guard is what prevents stripping index_tier on the legacy path.
+    expect(api).toContain("!canonicalCveExists && env.TELEGRAM_COLLECTOR_SERVICE");
+    expect(api).toContain("index_tier: Number(vulnRow?.index_tier) === 1 ? 1 : 2,");
+    expect(api).toContain("related_news: isCve ? await loadRelatedNews");
+    // And the canonical DTO (used by /api/v1/vulnerabilities/:id) carries it.
+    expect(api).toContain("applyVulnerabilityDto(vuln as Record<string, unknown>)");
+  });
+});
+
+describe("PHASE 16D.2 out-of-range sitemap shards", () => {
+  async function requestShard(path: string): Promise<Response> {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ items: [], has_more: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    try {
+      const url = new URL(path, "https://preview.test");
+      const shard = path.replace("/sitemaps/", "");
+      return await sitemapShardGET(new Request(url), { params: Promise.resolve({ shard }) });
+    } finally {
+      globalThis.fetch = original;
+    }
+  }
+
+  test("malware-2.xml beyond the inventory is HTTP 404, never an empty 200 urlset", async () => {
+    const response = await requestShard("/sitemaps/malware-2.xml");
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain("<urlset");
+  });
+
+  test("vulnerabilities-99.xml is HTTP 404 too", async () => {
+    const response = await requestShard("/sitemaps/vulnerabilities-99.xml");
+    expect(response.status).toBe(404);
+  });
+
+  test("the first shard still answers 200 (an empty inventory is not an error)", async () => {
+    const response = await requestShard("/sitemaps/malware-1.xml");
+    expect(response.status).toBe(200);
   });
 });

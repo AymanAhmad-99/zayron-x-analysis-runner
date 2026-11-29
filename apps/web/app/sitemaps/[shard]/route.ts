@@ -182,6 +182,12 @@ export async function GET(
         lastmod: item.updated_at ?? null,
       }));
 
+    // PHASE 16D.2 — requesting a shard past the end is a 404, not an empty
+    // 200 OK urlset that tells crawlers the inventory ended here.
+    if (parsed.page > 1 && entries.length === 0) {
+      return { status: 404, body: "Not Found" };
+    }
+
     return { status: 200, body: buildUrlset([...entries, ...hubEntries]) };
   });
 }
