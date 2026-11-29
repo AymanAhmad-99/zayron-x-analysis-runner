@@ -274,6 +274,24 @@ crons = ["0,20,40 * * * *"]
 [observability]
 enabled = true
 
+# PHASE 16D — invocation traces (25% head sampling).
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
 # Gate 2C — preview observability parity.
 [env.preview.observability]
 enabled = true
+
+[env.preview.observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
+# PHASE 16D — Workers Analytics Engine, zero-D1-cost pipeline telemetry.
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "zayron_pipeline_metrics"
+
+[[env.preview.analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "zayron_pipeline_metrics_preview"

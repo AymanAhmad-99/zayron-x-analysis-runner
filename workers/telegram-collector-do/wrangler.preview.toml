@@ -25,3 +25,11 @@ database_id = "34962f8f-abd1-4b0b-8bd7-b4eab59bd902"
 ENVIRONMENT = "preview"
 LEGACY_FREEZE = "false"
 API_ID = 0
+
+# PHASE 16D — uniform logs + traces in preview too.
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.25

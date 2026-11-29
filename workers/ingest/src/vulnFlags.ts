@@ -42,10 +42,23 @@ UPDATE vulnerabilities SET
          AND UPPER(m.entity_slug) = UPPER(vulnerabilities.cve_id)
     ) THEN 1 ELSE 0 END,
   index_tier = CASE
-    WHEN is_exploited_in_wild = 1 OR has_poc = 1 OR has_detection_rule = 1
-      OR has_actor_link = 1 OR has_news_link = 1
-      OR (kev_due_date IS NOT NULL AND TRIM(kev_due_date) <> '')
-      OR (cvss_score IS NOT NULL AND provenance_state = 'AUTHORITATIVE_VERIFIED')
+    -- PHASE 16D — strict Tier 1: verified, describable, vendored, and at least
+    -- TWO independent authority signals. A bare KEV stub stays Tier 2.
+    WHEN provenance_state = 'AUTHORITATIVE_VERIFIED'
+      AND TRIM(COALESCE(description, '')) <> ''
+      AND TRIM(COALESCE(affected_vendor, '')) <> ''
+      AND (
+        (CASE WHEN cvss_score IS NOT NULL THEN 1 ELSE 0 END)
+        + (CASE WHEN COALESCE(TRIM(cwe_ids_json), '', '[]') NOT IN ('', '[]') THEN 1 ELSE 0 END)
+        + (CASE WHEN COALESCE(TRIM(affected_versions_json), '', '[]') NOT IN ('', '[]')
+                 OR COALESCE(TRIM(fixed_versions_json), '', '[]') NOT IN ('', '[]') THEN 1 ELSE 0 END)
+        + (CASE WHEN COALESCE(TRIM(strategic_brief_json), '') <> '' THEN 1 ELSE 0 END)
+        + (CASE WHEN has_poc = 1 THEN 1 ELSE 0 END)
+        + (CASE WHEN has_detection_rule = 1 THEN 1 ELSE 0 END)
+        + (CASE WHEN has_news_link = 1 THEN 1 ELSE 0 END)
+        + (CASE WHEN is_exploited_in_wild = 1
+                 AND COALESCE(TRIM(references_json), '', '[]') NOT IN ('', '[]') THEN 1 ELSE 0 END)
+      ) >= 2
     THEN 1 ELSE 2 END
 WHERE cve_id = ?1`;
 

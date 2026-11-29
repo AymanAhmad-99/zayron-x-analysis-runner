@@ -18,6 +18,7 @@
 
 import { canonicalCveRowId } from '@zayron/intelligence';
 import { buildIndexNowUrls, pingIndexNow, pingWebSub } from './newsIngest';
+import { refreshVulnFlags } from './vulnFlags';
 
 export const CISA_KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
 export const CISA_KEV_SUBREQUESTS = 1;
@@ -112,8 +113,8 @@ export const KEV_UPSERT_SQL = `
   )
   ON CONFLICT(cve_id) DO UPDATE SET
     is_exploited_in_wild = 1,
-    -- PHASE 16C — KEV membership alone makes the row curated.
-    index_tier = 1,
+    -- PHASE 16D — KEV membership is a FACT, not an SEO promotion. The strict
+    -- tier is re-derived by the materialized-flag refresh after this write.
     -- PHASE 15 — never keep a broken UNKNOWN; KEV rows are elevated at the
     -- read boundary, and an unscored row is an honest Pending CVSS.
     severity = CASE
@@ -283,6 +284,10 @@ export async function runCisaKevBackfill(
       summary.errors.push(`WRITE_FAILED:${String((error as Error)?.message || error).slice(0, 80)}`);
     }
   }
+
+  // PHASE 16D — KEV membership no longer promotes a row. Re-derive the strict
+  // tier/flags for the CVEs this catalog pass touched.
+  await refreshVulnFlags(env.DB, entries.map((entry) => entry.cve));
 
   if (env?.INDEXNOW_KEY && summary.entries_written > 0) {
     await pingIndexNow(

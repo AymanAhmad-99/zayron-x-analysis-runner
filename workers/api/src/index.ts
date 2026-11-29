@@ -1432,6 +1432,60 @@ const worker = {
             status: telegram?.status ?? null,
           },
         };
+        // PHASE 16D — honest DATA-QUALITY metrics, not just freshness. Every
+        // query is a bounded aggregate over indexed columns; the whole document
+        // is edge-cached, so a status badge never becomes a D1 row-read bill.
+        const [qualityRow, kevRow, enrichmentRow, tierRow] = await Promise.all([
+          read<{ authoritative_total: number | null; latest_real_modified_at: string | null }>(
+            `SELECT COUNT(*) AS authoritative_total,
+                    MAX(COALESCE(NULLIF(TRIM(modified_at), ''), NULLIF(TRIM(published_at), ''))) AS latest_real_modified_at
+               FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
+          ),
+          read<{ kev_total: number | null; kev_missing_cvss: number | null }>(
+            `SELECT COUNT(*) AS kev_total,
+                    SUM(CASE WHEN cvss_score IS NULL THEN 1 ELSE 0 END) AS kev_missing_cvss
+               FROM vulnerabilities WHERE is_exploited_in_wild = 1`,
+          ),
+          read<{ total: number | null; missing_cwe: number | null; missing_versions: number | null }>(
+            `SELECT COUNT(*) AS total,
+                    SUM(CASE WHEN COALESCE(TRIM(cwe_ids_json), '', '[]') IN ('', '[]') THEN 1 ELSE 0 END) AS missing_cwe,
+                    SUM(CASE WHEN COALESCE(TRIM(affected_versions_json), '', '[]') IN ('', '[]')
+                              AND COALESCE(TRIM(fixed_versions_json), '', '[]') IN ('', '[]') THEN 1 ELSE 0 END) AS missing_versions
+               FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
+          ),
+          read<{ tier1: number | null; tier2: number | null }>(
+            `SELECT SUM(CASE WHEN index_tier = 1 THEN 1 ELSE 0 END) AS tier1,
+                    SUM(CASE WHEN COALESCE(index_tier, 2) <> 1 THEN 1 ELSE 0 END) AS tier2
+               FROM vulnerabilities WHERE provenance_state = 'AUTHORITATIVE_VERIFIED'`,
+          ),
+        ]);
+        const authoritativeTotal = Number(qualityRow?.authoritative_total ?? 0) || 0;
+        const kevTotal = Number(kevRow?.kev_total ?? 0) || 0;
+        const kevMissingCvss = Number(kevRow?.kev_missing_cvss ?? 0) || 0;
+        const missingCwe = Number(enrichmentRow?.missing_cwe ?? 0) || 0;
+        const missingVersions = Number(enrichmentRow?.missing_versions ?? 0) || 0;
+        const pct = (part: number, total: number): number =>
+          total <= 0 ? 0 : Math.round((part / total) * 1000) / 10;
+        const latestRealModifiedAt = qualityRow?.latest_real_modified_at ?? null;
+        const staleCutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+        const latestMs = latestRealModifiedAt ? Date.parse(latestRealModifiedAt) : NaN;
+        const qualityStatus = !Number.isFinite(latestMs) || latestMs < staleCutoff
+          ? 'STALE'
+          : pct(kevMissingCvss, kevTotal) > 50 || pct(missingCwe, authoritativeTotal) > 50
+            ? 'DEGRADED_ENRICHMENT'
+            : 'HEALTHY';
+        const quality = {
+          authoritative_total: authoritativeTotal,
+          kev_total: kevTotal,
+          kev_missing_cvss: kevMissingCvss,
+          kev_missing_cvss_pct: pct(kevMissingCvss, kevTotal),
+          missing_cwe_pct: pct(missingCwe, authoritativeTotal),
+          missing_versions_pct: pct(missingVersions, authoritativeTotal),
+          tier1_indexed_count: Number(tierRow?.tier1 ?? 0) || 0,
+          tier2_stub_count: Number(tierRow?.tier2 ?? 0) || 0,
+          latest_real_modified_at: latestRealModifiedAt,
+          quality_status: qualityStatus,
+        };
         const timestamps = Object.values(stages).map((stage) => stage.last_at);
         const newest = timestamps
           .filter((value): value is string => typeof value === 'string' && value.length > 0)
@@ -1444,14 +1498,17 @@ const worker = {
             last_verified_at: newest,
             generated_at: new Date().toISOString(),
             ...stages,
+            quality,
           },
         });
         return new Response(body, {
           status: 200,
           headers: {
             'content-type': 'application/json',
-            // Edge-cached for a minute: this is a status badge, not a metric feed.
-            'cache-control': 'public, max-age=60, s-maxage=60',
+            // PHASE 16D — a 15-minute status badge. The edge cache also holds
+            // this path for PUBLIC_EDGE_CACHE_TTL_SECONDS, so repeated badge
+            // reads cost zero D1 reads.
+            'cache-control': 'public, max-age=900, s-maxage=900',
           },
         });
       }
@@ -5441,12 +5498,19 @@ const worker = {
             // withheld the public response carries no gate rationale and no
             // provider/model diagnostics; it carries the authoritative
             // NVD/KEV/EPSS advisory instead, when one exists for this CVE.
+            // PHASE 16D — one bounded read supplies BOTH the withheld-analysis
+            // advisory and the strict SEO tier (`index_tier`). Tier 2 is served
+            // `noindex, follow`; only Tier 1 is crawled/indexed.
             let publicAdvisory = null;
-            if (reportAnalysisAvailability(parsedReport).state !== 'AVAILABLE' && /^CVE-\d{4}-\d{4,19}$/i.test(cleanId)) {
+            let indexTier = 2;
+            if (/^CVE-\d{4}-\d{4,19}$/i.test(cleanId)) {
               const advisoryRow = await env.DB.prepare(
                 'SELECT * FROM vulnerabilities WHERE cve_id = ? LIMIT 1'
               ).bind(cleanId.toUpperCase()).first().catch(() => null);
-              publicAdvisory = buildAuthoritativeAdvisory(advisoryRow);
+              indexTier = Number((advisoryRow as any)?.index_tier) === 1 ? 1 : 2;
+              if (reportAnalysisAvailability(parsedReport).state !== 'AVAILABLE') {
+                publicAdvisory = buildAuthoritativeAdvisory(advisoryRow);
+              }
             }
             const readReport = projectVulnerabilityReportPublicRead(parsedReport, { publicAdvisory });
             // PHASE 16C — the bounded reverse newsroom feed rides in the canonical
@@ -5457,7 +5521,7 @@ const worker = {
               : [];
             return jsonResponse({
               status: readReport.publication_status === 'WITHHELD' ? 'ANALYSIS_UNAVAILABLE' : 'SUCCESS',
-              report: { ...readReport, related_news: relatedNews },
+              report: { ...readReport, related_news: relatedNews, index_tier: indexTier },
             });
           }
         } catch (dbErr: any) {
@@ -6300,6 +6364,12 @@ const worker = {
         if (kevOnly) {
           query += ` AND is_exploited_in_wild = 1`;
           countQuery += ` AND is_exploited_in_wild = 1`;
+        }
+        // PHASE 16D — strict SEO tier filter (the RSS feed and the golden
+        // benchmark only ever want Tier-1 dossiers).
+        if ((url.searchParams.get('index_tier') || '').trim() === '1') {
+          query += ` AND index_tier = 1`;
+          countQuery += ` AND index_tier = 1`;
         }
         if (minEpss !== null) {
           query += ` AND epss_score IS NOT NULL AND epss_score >= ?`;

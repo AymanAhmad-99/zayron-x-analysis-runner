@@ -49,6 +49,8 @@ export interface VulnerabilityRecord {
   created_at?: string;
   affected_vendor?: string;
   affected_product?: string;
+  /** PHASE 16D — strict SEO tier (1 = indexable, 2 = noindex stub). */
+  index_tier?: number;
 }
 export interface VulnerabilityList { items: VulnerabilityRecord[]; total: number; limit: number; offset: number; }
 export interface MalwareRecord { id?: string; intelligence_id?: string; title?: string; summary?: string; intelligence_type?: string; categories?: unknown[]; subcategories?: unknown[]; entities?: unknown[]; severity?: string; confidence?: number | Record<string, unknown>; status?: string; source_title?: string; source_id?: string; created_at?: string; updated_at?: string; }
@@ -611,6 +613,10 @@ export interface CveMeshLinks {
 
 export interface VulnerabilityDetail {
   intelligence_id?: string;
+  /** PHASE 16D — strict SEO tier. 1 = indexable dossier, 2 = noindex stub. */
+  index_tier?: number;
+  /** Real source last-modified date. Never the ingest-touch `updated_at`. */
+  modified_at?: string | null;
   /**
    * PHASE 16C — the reverse newsroom feed is embedded in the detail payload so
    * the SSR page never issues a second sequential `getRelatedNewsForEntity`
@@ -757,6 +763,8 @@ export async function getVulnerabilityDetail(id: string): Promise<ApiResult<Vuln
             linked_campaigns: (Array.isArray(d.linked_campaigns) ? d.linked_campaigns : []) as MeshEntityRef[],
             detection_rules: (Array.isArray(d.detection_rules) ? d.detection_rules : []) as VulnerabilityDetail["detection_rules"],
             in_exploit_radar: Boolean(d.in_exploit_radar),
+            index_tier: typeof d.index_tier === "number" ? d.index_tier : undefined,
+            modified_at: typeof d.modified_at === "string" ? d.modified_at : undefined,
             related_news: Array.isArray(d.related_news)
               ? (d.related_news as NonNullable<VulnerabilityDetail["related_news"]>)
               : undefined,
@@ -809,12 +817,13 @@ export async function getIntelligence(params: { limit?: number; cursor?: string 
   } catch { return { state: "error", data: null, error: "Intelligence API is unavailable" }; }
 }
 
-export async function getVulnerabilities(params: { limit?: number; offset?: number; severity?: string; q?: string } = {}): Promise<ApiResult<VulnerabilityList>> {
+export async function getVulnerabilities(params: { limit?: number; offset?: number; severity?: string; q?: string; indexTier?: 1 | 2 } = {}): Promise<ApiResult<VulnerabilityList>> {
   const limit = params.limit ?? 25;
   const offset = params.offset ?? 0;
   const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (params.severity) query.set("severity", params.severity);
   if (params.q) query.set("q", params.q);
+  if (params.indexTier) query.set("index_tier", String(params.indexTier));
 
   try {
     const response = await apiFetch(`${getApiBaseUrl()}/vulnerabilities?${query}`, PUBLIC_READ_INIT);
@@ -858,6 +867,7 @@ export async function getVulnerabilities(params: { limit?: number; offset?: numb
         kev_date_added: (r.kev_date_added as string) || undefined,
         created_at: (r.created_at as string) || undefined,
         updated_at: (r.updated_at as string) || (r.created_at as string) || undefined,
+        index_tier: typeof r.index_tier === "number" ? r.index_tier : undefined,
       };
     });
     const total = typeof payload.meta?.total === "number" ? payload.meta.total : items.length;

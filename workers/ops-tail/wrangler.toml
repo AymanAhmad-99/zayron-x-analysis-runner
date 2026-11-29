@@ -1,0 +1,20 @@
+name = "zayron-x-ops-tail"
+main = "src/index.ts"
+compatibility_date = "2025-09-23"
+compatibility_flags = ["nodejs_compat"]
+# PHASE 16D — isolated ops tail. ZERO D1, R2, queue or service bindings: it can
+# only observe invocation records and POST a bounded alert.
+workers_dev = false
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
+# Attach from a producing worker with:
+#   [[tail_consumers]]
+#   service = "zayron-x-ops-tail"
+# Optional secrets (never committed):
+#   OPS_TELEGRAM_BOT_TOKEN, OPS_TELEGRAM_CHAT_ID, OPS_WEBHOOK_URL

@@ -495,10 +495,14 @@ async function fetchJsonBounded(
   }
 }
 
+import { recordMetricPoint, structuredLog, type AnalyticsEngineDatasetLike } from '@zayron/intelligence';
+
 export interface EnrichmentEnv {
   DB: any;
   /** Optional NVD key — raises the public rate limit, never required. */
   NVD_API_KEY?: string;
+  /** PHASE 16D — optional WAE dataset; strictly fail-open. */
+  METRICS?: AnalyticsEngineDatasetLike;
 }
 
 /**
@@ -705,7 +709,8 @@ export async function enrichOneCve(
       patch.modified_at ?? null,
       cveId,
     ).run();
-    // PHASE 16C — a CVSS score makes the row Tier 1 (curated sitemap eligible).
+    // PHASE 16D — enrichment never promotes by itself; the strict tier rule
+    // re-derives Tier 1 from AUTHORITATIVE_VERIFIED + 2+ authority signals.
     await refreshVulnFlags(env.DB, [cveId]);
   } catch (error) {
     return { status: 'FAILED', patch, facts, errors: [...errors, `UPDATE_FAILED:${String((error as Error)?.message || error).slice(0, 140)}`] };
@@ -729,7 +734,24 @@ export async function runCtiEnrichmentPass(
   summary.considered = unique.length;
 
   for (const cveId of unique) {
+    const startedAt = Date.now();
     const outcome = await enrichOneCve(env, cveId, options);
+    const durationMs = Date.now() - startedAt;
+    structuredLog((line) => console.info(line), {
+      traceId: `enrich:${cveId}:${startedAt}`,
+      cveId,
+      stage: "cti_enrichment",
+      status: outcome.status,
+      durationMs,
+    });
+    recordMetricPoint(env.METRICS, {
+      kind: "pipeline",
+      pipeline: "cti_enrichment",
+      stage: "enrich_cve",
+      outcome: outcome.status === "FAILED" ? "ERROR" : outcome.status === "ENRICHED" ? "OK" : "UNMODIFIED",
+      item_count: 1,
+      duration_ms: durationMs,
+    });
     for (const fact of outcome.facts) summary.facts[fact] = (summary.facts[fact] || 0) + 1;
     if (outcome.errors.length > 0) summary.errors.push(...outcome.errors.map((error) => `${cveId}:${error}`));
     if (outcome.status === 'ENRICHED') {

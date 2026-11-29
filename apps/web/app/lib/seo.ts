@@ -26,6 +26,8 @@ export interface OpenGraphInput {
   image?: string | null;
   type?: "website" | "article";
   siteName?: string;
+  publishedTime?: string | null;
+  modifiedTime?: string | null;
 }
 
 export interface OpenGraphOutput {
@@ -35,6 +37,9 @@ export interface OpenGraphOutput {
   type: "website" | "article";
   siteName: string;
   images: Array<{ url: string; width: number; height: number; alt: string }>;
+  /** PHASE 16D — real source timestamps for article OG tags. */
+  publishedTime?: string;
+  modifiedTime?: string;
 }
 
 /** Non-empty, absolute-path image. Never returns `undefined`. */
@@ -53,6 +58,8 @@ export function buildOpenGraph(input: OpenGraphInput): OpenGraphOutput {
     type: input.type ?? "article",
     siteName: input.siteName ?? "ZAYRON-X",
     images: [{ url, width: 1200, height: 630, alt: input.title }],
+    ...(input.publishedTime ? { publishedTime: input.publishedTime } : {}),
+    ...(input.modifiedTime ? { modifiedTime: input.modifiedTime } : {}),
   };
 }
 
@@ -66,11 +73,19 @@ export const WEBSITE_ID = "https://zayron-x.co/#website";
 export const CANONICAL_SITE_URL = "https://zayron-x.co";
 
 /**
- * Verified social profiles only. A configured-but-wrong URL is worse than no
- * `sameAs` at all, so an unset variable contributes nothing.
+ * PHASE 16D — ONE verified sameAs list, shared with `jsonLd.ts`.
+ * A configured-but-wrong URL is worse than no `sameAs` at all, so an unset
+ * environment variable contributes nothing extra.
  */
+export const BRAND_SAME_AS = [
+  "https://t.me/zayronxai",
+  "https://bsky.app/profile/zayron-x.co",
+  "https://www.linkedin.com/company/zayron-x",
+  "https://x.com/zayron_x",
+];
+
 export function socialProfiles(env: Record<string, string | undefined> = typeof process === "undefined" || !process.env ? {} : (process.env as Record<string, string | undefined>)): string[] {
-  const profiles = ["https://t.me/zayronxai", "https://bsky.app/profile/zayron-x.co"];
+  const profiles = [...BRAND_SAME_AS];
   for (const key of [
     "NEXT_PUBLIC_SOCIAL_X_URL",
     "NEXT_PUBLIC_SOCIAL_LINKEDIN_URL",

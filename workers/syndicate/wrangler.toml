@@ -22,6 +22,14 @@ SYNDICATE_SITE_URL = "https://zayron-x.co"
 [observability]
 enabled = true
 
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "zayron_pipeline_metrics"
+
 # Configured out-of-band via `wrangler secret put` (never committed):
 #   SYNDICATE_ADMIN_TOKEN  - Bearer token protecting POST /admin/syndicate
 #   BLUESKY_APP_PASSWORD   - App password enabling live @zayron-x.co AT Protocol posts

@@ -177,6 +177,7 @@ const SUITES = [
   // PHASE 16C — D1 read rescue: materialized flags + covering indexes, slim list
   // projection, keyset pagination, unified edge cache key and SSR cache policy.
   'tests/unit/phase16c_d1_read_rescue_cache.test.ts',
+  'tests/unit/phase16d_observability_seo_benchmark.test.ts',
 ];
 // Explicitly NOT in the gate (network/live-endpoint class, Phase 12.26 baseline):
 // corpus_pipeline_integrity, corpus_scale_test, deployment_guard,

@@ -149,11 +149,13 @@ export async function GET(
 
     const [response, familyIndex, advisories] = await Promise.all([
       shardFetchPromise,
-      parsed.kind === "malware" ? getIocFamilies() : Promise.resolve({ data: null }),
-      parsed.kind === "malware" ? getSupplyChainDossiers(30) : Promise.resolve({ data: null }),
+      // PHASE 16D — family hubs and supply-chain dossiers live on shard 1 ONLY.
+      // Repeating them on every shard produced duplicate <loc>s across shards.
+      parsed.kind === "malware" && parsed.page === 1 ? getIocFamilies() : Promise.resolve({ data: null }),
+      parsed.kind === "malware" && parsed.page === 1 ? getSupplyChainDossiers(30) : Promise.resolve({ data: null }),
     ]);
 
-    if (parsed.kind === "malware") {
+    if (parsed.kind === "malware" && parsed.page === 1) {
       for (const family of familyIndex.data ?? []) {
         hubEntries.push({ loc: `${site}${familyHubPath(family.slug)}`, lastmod: family.last_seen ?? null });
       }

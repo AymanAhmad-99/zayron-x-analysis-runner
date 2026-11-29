@@ -907,10 +907,14 @@ export function clientIdentity(headers: Headers): string {
 
 // ── Request Boundary ────────────────────────────────────────────────────
 
+import { recordMetricPoint, type AnalyticsEngineDatasetLike } from "@zayron/intelligence";
+
 export interface BoundaryEnv extends SecurityEnv {
   LEGACY_FREEZE?: string;
   /** Wave 4C: public-read edge cache TTL in seconds (see `edgeCache.ts`). */
   PUBLIC_EDGE_CACHE_TTL_SECONDS?: string;
+  /** PHASE 16D — optional WAE dataset; strictly fail-open. */
+  METRICS?: AnalyticsEngineDatasetLike;
 }
 
 /**
@@ -1207,8 +1211,18 @@ export async function withSecurityBoundary(
   limiter?: RateLimiterInterface,
   options: BoundaryOptions = {},
 ): Promise<Response> {
+  const startedAt = Date.now();
   const response = await runSecurityBoundary(request, env, dispatch, limiter, options);
   const url = new URL(request.url);
+  if (url.pathname.startsWith("/api/v1/")) {
+    recordMetricPoint(env.METRICS, {
+      kind: "api_request",
+      route: url.pathname,
+      cache_status: (response.headers.get(EDGE_CACHE_STATUS_HEADER) as "HIT" | "MISS" | "BYPASS") || "BYPASS",
+      status_code: response.status,
+      duration_ms: Date.now() - startedAt,
+    });
+  }
   const finalResponse = url.pathname.startsWith("/api/v1/") ? decorateApiResponse(response, request, url) : response;
   return withNonProdRobotsTag(finalResponse, request);
 }

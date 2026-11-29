@@ -138,30 +138,20 @@ export function formatCveSqlInList(cveIds?: Iterable<string>, maxItems = 1000): 
 }
 
 /**
- * PHASE 11-SEO-RECOVERY + PHASE 12-EXECUTE — High-signal curation filter for `vulnerabilities-*.xml`.
+ * PHASE 16D — STRICT curated sitemap gate.
  *
- * Keeps all remaining CVE detail pages 200 OK & `index, follow` (no mass
- * `noindex`) while curating the submitted sitemap exclusively to enriched or
- * actively weaponized CVEs: CISA KEV, tracked PoCs, verified detection rules,
- * linked MITRE threat actors/campaigns, or published Neural Newsroom briefings.
+ * Only a verified row that the strict Tier-1 rule accepted may be advertised to
+ * crawlers. A KEV stub with no description/vendor/enrichment is Tier 2, answers
+ * 200 with `noindex, follow`, and is deliberately ABSENT here. `linkedCveIds`
+ * is kept in the signature for API compatibility but can no longer whitelist a
+ * Tier-2 row.
  */
 export function curatedVulnerabilitySitemapWhere(linkedCveIds?: Iterable<string>): string {
-  const cveInList = formatCveSqlInList(linkedCveIds);
-  const linkedClause = cveInList ? `\n    OR vulnerabilities.cve_id IN (${cveInList})` : "";
+  void linkedCveIds;
   return `provenance_state = 'AUTHORITATIVE_VERIFIED'
+  AND index_tier = 1
   AND cve_id IS NOT NULL
-  AND cve_id <> ''
-  AND (
-    is_exploited_in_wild = 1
-    OR (kev_due_date IS NOT NULL AND TRIM(kev_due_date) <> '')
-    -- PHASE 16C — materialized flags replace the three correlated probes that
-    -- read one row per CVE per sitemap shard.
-    OR has_poc = 1
-    OR has_detection_rule = 1
-    OR has_actor_link = 1
-    OR has_news_link = 1
-    OR index_tier = 1${linkedClause}
-  )`;
+  AND cve_id <> ''`;
 }
 
 export const CURATED_VULNERABILITY_SITEMAP_WHERE = curatedVulnerabilitySitemapWhere();
@@ -177,7 +167,12 @@ export function sitemapRowsQuery(
     void tokens;
     return {
       sql: `SELECT cve_id AS id,
-          COALESCE(NULLIF(TRIM(modified_at), ''), NULLIF(TRIM(published_at), '')) AS updated_at
+          -- A REAL source date only: never the daily ingest-touch updated_at.
+          COALESCE(
+            NULLIF(TRIM(modified_at), ''),
+            NULLIF(TRIM(published_at), ''),
+            NULLIF(TRIM(kev_date_added), '')
+          ) AS updated_at
         FROM vulnerabilities
         WHERE ${curatedVulnerabilitySitemapWhere(linkedCveIds)}
         ORDER BY cve_id ASC LIMIT ? OFFSET ?`,

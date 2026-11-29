@@ -397,6 +397,24 @@ async function runSinglePlatform(input: {
     }
   }
 
+  /**
+   * PHASE 16D — zero-D1-cost syndication telemetry. Inlined instead of imported
+   * because this Worker has no workspace package dependency; every failure is
+   * swallowed so an observability outage can never fail a publish.
+   */
+  function emitSyndicationMetric(env: SyndicateEnv, platform: string, status: string): void {
+    try {
+      const dataset = (env as { METRICS?: { writeDataPoint?: (point: unknown) => void } }).METRICS;
+      dataset?.writeDataPoint?.({
+        indexes: [String(platform)],
+        blobs: ["syndication", String(platform), String(status), "vulnerability"],
+        doubles: [],
+      });
+    } catch {
+      // Telemetry is optional by design.
+    }
+  }
+
   export async function runSyndicationCycle(
     env: SyndicateEnv,
     options: SyndicateRunOptions = {},
@@ -466,6 +484,7 @@ async function runSinglePlatform(input: {
         const outcome = settled[i];
         if (outcome.status === "fulfilled") {
           allResults.push(outcome.value);
+          emitSyndicationMetric(env, outcome.value.platform, outcome.value.status);
           if (outcome.value.status === "posted") anyPosted = true;
         } else {
           allResults.push({
@@ -477,6 +496,7 @@ async function runSinglePlatform(input: {
             externalUrl: null,
             error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
           });
+          emitSyndicationMetric(env, targetPlatforms[i], "failed");
         }
       }
       if (dryRun || !anyPosted) break;

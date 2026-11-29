@@ -66,7 +66,11 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
   return {
     title,
     description,
-    alternates: { canonical },
+    alternates: {
+      canonical,
+      // PHASE 16D — discoverable CVE/KEV RSS feed on the public index.
+      types: { "application/rss+xml": "/intelligence/vulnerabilities/rss.xml" },
+    },
     robots: resolvePageRobots({ preview: isPreviewDeployment(), indexable: !filtered }),
     openGraph: buildOpenGraph({
       title: `${title} | ZAYRON-X`,

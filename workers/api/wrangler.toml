@@ -284,7 +284,25 @@ PUBLIC_EDGE_CACHE_EPOCH = "api-v1-2026-11-29a"
 [observability]
 enabled = true
 
+# PHASE 16D — invocation traces (25% head sampling keeps the free tier bounded).
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
 # Gate 2C — preview observability parity (Wrangler does not inherit the
 # top-level block into a named environment).
 [env.preview.observability]
 enabled = true
+
+[env.preview.observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
+# PHASE 16D — Workers Analytics Engine, zero-D1-cost pipeline telemetry.
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "zayron_pipeline_metrics"
+
+[[env.preview.analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "zayron_pipeline_metrics_preview"

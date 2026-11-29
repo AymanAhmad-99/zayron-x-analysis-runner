@@ -71,7 +71,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     return {
       title: "Vulnerability unavailable",
       robots: resolvePageRobots({ preview: isPreviewDeployment(), indexable: false }),
-      alternates: { canonical: canonicalPath(id) },
+      alternates: { canonical: canonicalPath(id.toUpperCase()) },
     };
   }
 
@@ -90,13 +90,18 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       ? `${identifier} — ${report.title}`
       : identifier;
   const description = clampDescription(advisory?.description ?? realDescription(report));
-  const path = canonicalPath(id);
+  // PHASE 16D — one canonical spelling: uppercase CVE identifiers only.
+  const path = canonicalPath(id.toUpperCase());
+  // Strict SEO tiering: a Tier-2 stub answers 200 but is never indexed. Google
+  // crawl budget goes to dossiers that actually carry >= 2 enrichment signals.
+  const indexable = report.index_tier === 1;
+  const modifiedTime = report.modified_at ?? report.published_at ?? null;
 
   return {
     title,
     description,
-    // Preview ALWAYS wins here: verified CVE or not, a preview host is never indexable.
-    robots: resolvePageRobots({ preview: isPreviewDeployment(), indexable: true }),
+    // Preview ALWAYS wins: verified CVE or not, a preview host is never indexable.
+    robots: resolvePageRobots({ preview: isPreviewDeployment(), indexable }),
     alternates: { canonical: path },
     // PHASE 9A (F2) — one builder, so `images` can never be dropped.
     openGraph: buildOpenGraph({
@@ -105,6 +110,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       path,
       type: "article",
       image: `/api/og/cve/${encodeURIComponent(identifier)}`,
+      publishedTime: report.published_at ?? null,
+      modifiedTime,
     }),
     twitter: {
       card: "summary_large_image",
@@ -127,7 +134,45 @@ export default async function VulnerabilityDetailPage({ params }: Props) {
 
   const report = result.data;
   const identifier = report.intelligence_id ?? id;
-  const path = canonicalPath(id);
+  const path = canonicalPath(id.toUpperCase());
+  const advisory = report.public_advisory;
+  const headline = advisory
+    ? vulnerabilitySeoTitle({
+        cveId: advisory.cve_id || identifier,
+        vendor: advisory.affected_vendor,
+        product: advisory.affected_product,
+        cvss: advisory.cvss_score,
+      })
+    : report.title ?? null;
+  // PHASE 16D — GEO entity grounding. Software `about`, CWE `DefinedTerm`s and
+  // ATT&CK technique links let answer engines resolve the advisory to real
+  // entities instead of guessing from prose.
+  const about = advisory && (advisory.affected_vendor || advisory.affected_product)
+    ? {
+        "@type": "SoftwareApplication",
+        name: [advisory.affected_vendor, advisory.affected_product].filter(Boolean).join(" "),
+        applicationCategory: "SecurityApplication",
+        ...(advisory.affected_vendor
+          ? { manufacturer: { "@type": "Organization", name: advisory.affected_vendor } }
+          : {}),
+      }
+    : undefined;
+  const cweMentions = (advisory?.cwe_ids ?? []).map((cwe) => ({
+    "@type": "DefinedTerm",
+    termCode: cwe,
+    name: cwe,
+    inDefinedTermSet: "https://cwe.mitre.org/",
+  }));
+  const attackMentions = (report.structured_report?.threat_context?.attack_mappings ?? [])
+    .map((mapping) => String((mapping as { technique_id?: string })?.technique_id ?? "").trim())
+    .filter(Boolean)
+    .map((technique) => ({
+      "@type": "DefinedTerm",
+      termCode: technique,
+      name: technique,
+      inDefinedTermSet: "https://attack.mitre.org/",
+    }));
+  const mentions = [...cweMentions, ...attackMentions];
   const jsonLd =
     report && !isWithheld(report)
       ? articleJsonLd({
@@ -135,11 +180,14 @@ export default async function VulnerabilityDetailPage({ params }: Props) {
           url: `${getSiteUrl()}${path}`,
           siteUrl: getSiteUrl(),
           identifier,
-          headline: report.title ?? null,
+          headline,
           description: clampDescription(realDescription(report)) ?? null,
-          // Real timestamps only — omitted when the API did not provide one.
+          // Real SOURCE timestamps only. `updated_at` is a daily ingest touch and
+          // is deliberately never used as the modified date.
           datePublished: report.published_at ?? null,
-          dateModified: report.updated_at ?? null,
+          dateModified: report.modified_at ?? report.published_at ?? null,
+          about,
+          mentions,
           breadcrumbs: [
             { name: "Home", path: "/" },
             { name: "Intelligence", path: "/intelligence" },

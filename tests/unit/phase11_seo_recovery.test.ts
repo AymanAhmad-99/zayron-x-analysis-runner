@@ -66,7 +66,9 @@ describe("PHASE 11-SEO-RECOVERY (v2) — legacy purge, curation, hubs & hydratio
     const disclaimerPage = readFileSync("apps/web/app/intelligence-disclaimer/page.tsx", "utf8");
     expect(disclaimerPage).toContain("indexable: false");
     const cvePage = readFileSync("apps/web/app/intelligence/vulnerabilities/[id]/page.tsx", "utf8");
-    expect(cvePage).toContain("indexable: true");
+    // PHASE 16D — a verified CVE is only indexable when the strict tier rule
+    // sealed it as Tier 1; stubs answer 200 with `noindex, follow`.
+    expect(cvePage).toContain("const indexable = report.index_tier === 1;");
   });
 
   test("generic ProcessCommandLine CVE KQL boilerplate is deleted and unenriched CVEs omit hunting", () => {
@@ -96,18 +98,17 @@ describe("PHASE 11-SEO-RECOVERY (v2) — legacy purge, curation, hubs & hydratio
   test("curated vulnerabilities sitemap omits cron updated_at, and static.xml drops advisories & 2026-07-31 stamps", () => {
     const rows = sitemapRowsQuery("vulnerabilities", [], 2000, 0, ["CVE-2024-1234"]);
     const count = sitemapCountQuery("vulnerabilities", [], ["CVE-2024-1234"]);
-    expect(rows.sql).toContain("is_exploited_in_wild = 1");
-    // PHASE 16C — the gate reads materialized flags, never a per-row probe of
-    // cve_pocs/detection_rules/news_articles.
-    expect(rows.sql).toContain("has_poc = 1");
-    expect(rows.sql).toContain("has_detection_rule = 1");
-    expect(rows.sql).toContain("has_news_link = 1");
+    // PHASE 16D — the curated sitemap is STRICTLY Tier 1: verified + >=2
+    // enrichment signals. A PoC alone no longer advertises a thin stub, and a
+    // linked threat actor can no longer re-add one.
+    expect(rows.sql).toContain("provenance_state = 'AUTHORITATIVE_VERIFIED'");
+    expect(rows.sql).toContain("index_tier = 1");
     expect(rows.sql).not.toContain("EXISTS");
-    expect(rows.sql).toContain("CVE-2024-1234");
+    expect(rows.sql).not.toContain("CVE-2024-1234");
     expect(rows.sql).not.toContain("json_each");
     expect(rows.sql).toContain("modified_at");
     expect(rows.sql).not.toMatch(/SELECT cve_id AS id,\s*updated_at FROM vulnerabilities/);
-    expect(count.sql).toContain("is_exploited_in_wild = 1");
+    expect(count.sql).toContain("index_tier = 1");
 
     const shardRoute = readFileSync("apps/web/app/sitemaps/[shard]/route.ts", "utf8");
     expect(shardRoute).not.toContain("advisoryEntries");

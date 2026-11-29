@@ -4,7 +4,7 @@
   "main": "vinext/server/fetch-handler",
   "compatibility_date": "2025-09-23",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "traces": { "enabled": true, "head_sampling_rate": 0.25 } },
   "workers_dev": true,
   "assets": { "directory": "dist/client", "not_found_handling": "none", "binding": "ASSETS" },
   "services": [{ "binding": "API", "service": "zayron-x-api-preview" }],
@@ -18,6 +18,7 @@
     "production": {
       "name": "zayron-x-web",
       "workers_dev": false,
+      "observability": { "enabled": true, "traces": { "enabled": true, "head_sampling_rate": 0.25 } },
       "routes": [
         { "pattern": "zayron-x.co/*", "zone_name": "zayron-x.co" },
         { "pattern": "www.zayron-x.co/*", "zone_name": "zayron-x.co" }
@@ -35,6 +36,7 @@
     "preview": {
       "name": "zayron-x-web-preview",
       "workers_dev": true,
+      "observability": { "enabled": true, "traces": { "enabled": true, "head_sampling_rate": 0.25 } },
       "routes": [],
       "services": [{ "binding": "API", "service": "zayron-x-api-preview" }],
       "vars": {

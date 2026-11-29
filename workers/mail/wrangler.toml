@@ -20,6 +20,10 @@ MAIL_DESK_ENABLED = "true"
 [observability]
 enabled = true
 
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.25
+
 # Required secrets (set out-of-band, never committed):
 #   BREVO_API_KEY         - Brevo Transactional API key used for auto-replies
 #   FOUNDER_FORWARD_EMAIL - verified destination for forwarded inbound mail

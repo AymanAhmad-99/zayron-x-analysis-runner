@@ -386,6 +386,8 @@ describe("PHASE 9B — linked JSON-LD @graph", () => {
     expect(profiles).toEqual([
       "https://t.me/zayronxai",
       "https://bsky.app/profile/zayron-x.co",
+      "https://www.linkedin.com/company/zayron-x",
+      "https://x.com/zayron_x",
       "https://www.linkedin.com/company/zayronx",
     ]);
   });

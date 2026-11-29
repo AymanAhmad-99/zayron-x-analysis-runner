@@ -48,8 +48,9 @@ export const BRAND_DESCRIPTION =
 
 export const BRAND_ALTERNATE_NAMES = ["Zayron-X", "zayron-x.co", "ZAYRON-X Cyber Threat Intelligence"];
 
-/** Verified public channels only. No placeholder profile is ever emitted. */
-export const BRAND_SAME_AS = ["https://t.me/zayronxai", "https://www.linkedin.com/company/zayron-x", "https://x.com/zayron_x"];
+/** Verified public channels only. PHASE 16D — one list, shared with `seo.ts`. */
+export { BRAND_SAME_AS } from "./seo";
+import { BRAND_SAME_AS as SHARED_SAME_AS } from "./seo";
 
 /** Absolute brand mark (every icon path is served from the apex origin). */
 export function brandLogoUrl(siteUrl: string): string {
@@ -65,7 +66,7 @@ export function organizationJsonLd(siteUrl: string): JsonLd {
     url: siteUrl,
     logo: brandLogoUrl(siteUrl),
     description: BRAND_DESCRIPTION,
-    sameAs: [...BRAND_SAME_AS],
+    sameAs: [...SHARED_SAME_AS],
     address: {
       "@type": "PostalAddress",
       addressRegion: "Montana",
@@ -105,6 +106,9 @@ export interface ArticleJsonLdInput {
   /** Extra optional facts (e.g. severity) — emitted verbatim, never derived. */
   additionalProperty?: Array<{ name: string; value: string }>;
   breadcrumbs?: Array<{ name: string; path: string }>;
+  /** PHASE 16D — GEO entity grounding (affected software / CWE / ATT&CK). */
+  about?: Record<string, unknown> | Array<Record<string, unknown>>;
+  mentions?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -124,6 +128,8 @@ export function articleJsonLd(input: ArticleJsonLdInput): JsonLd {
     dateModified: input.dateModified ?? undefined,
     isPartOf: { "@id": `${site}/#website` },
     publisher: { "@id": `${site}/#organization` },
+    about: input.about ?? undefined,
+    mentions: input.mentions && input.mentions.length > 0 ? input.mentions : undefined,
   });
   if (input.additionalProperty && input.additionalProperty.length) {
     node.additionalProperty = input.additionalProperty.map((property) => ({

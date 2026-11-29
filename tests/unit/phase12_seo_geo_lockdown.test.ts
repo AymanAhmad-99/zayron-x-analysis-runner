@@ -63,7 +63,10 @@ describe("PHASE 12-EXECUTE — D1 row-read rescue, Kill List, canonicals & 2028 
     const count = sitemapCountQuery("vulnerabilities", [], first.allCves);
     expect(rows.sql).not.toContain("json_each");
     expect(count.sql).not.toContain("json_each");
-    expect(rows.sql).toContain("vulnerabilities.cve_id IN ('CVE-2026-1001', 'CVE-2025-9999', 'CVE-2026-2002')");
+    // PHASE 16D — the whitelist can no longer widen the sitemap: only strict
+    // Tier-1 rows are advertised, and the isolate cache still saves the read.
+    expect(rows.sql).toContain("index_tier = 1");
+    expect(rows.sql).not.toContain("CVE-2026-1001");
     expect(formatCveSqlInList(["CVE-2026-1; DROP TABLE", "CVE-2026-12345"])).toBe("'CVE-2026-12345'");
 
     const apiIndex = readFileSync("workers/api/src/index.ts", "utf8");

@@ -32,7 +32,9 @@ describe('Gate 3A.5 — preview noindex precedence', () => {
 
   it('the CVE detail page cannot index a preview host either', () => {
     const page = fs.readFileSync(path.join(root, 'apps/web/app/intelligence/vulnerabilities/[id]/page.tsx'), 'utf-8');
-    expect(page).toContain('resolvePageRobots({ preview: isPreviewDeployment(), indexable: true })');
+    // PHASE 16D — indexability now also requires the strict Tier-1 seal.
+    expect(page).toContain('const indexable = report.index_tier === 1;');
+    expect(page).toContain('resolvePageRobots({ preview: isPreviewDeployment(), indexable })');
   });
 });
 
