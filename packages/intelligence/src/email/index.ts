@@ -15,11 +15,22 @@
  * <svg>), raster PNG logo, XSS-escaped fields, and matching plain textContent.
  */
 
+import { resolveVulnerabilitySeverity } from '../vulnerability/classification';
+
 export const ZX_SITE_ORIGIN = 'https://zayron-x.co';
 export const ZX_API_ORIGIN = 'https://api.zayron-x.co';
 export const ZX_EMAIL_LOGO_URL = `${ZX_SITE_ORIGIN}/brand/zayron-email-logo.png`;
 export const ZX_UNSUBSCRIBE_BASE = `${ZX_API_ORIGIN}/api/v1/briefings/unsubscribe`;
 export const ZX_TELEGRAM_URL = 'https://t.me/zayronxai';
+export const ZX_BLUESKY_URL = 'https://bsky.app/profile/zayron-x.co';
+export const ZX_X_URL = 'https://x.com/zayron_x';
+export const ZX_LINKEDIN_URL = 'https://www.linkedin.com/company/zayron-x';
+export const ZX_SOCIAL_LINKS = [
+  { label: 'Bluesky', href: ZX_BLUESKY_URL },
+  { label: 'X', href: ZX_X_URL },
+  { label: 'LinkedIn', href: ZX_LINKEDIN_URL },
+  { label: 'Telegram', href: ZX_TELEGRAM_URL },
+] as const;
 
 /** Exact website design tokens from `apps/web/app/globals.css` & `design-tokens.css`. */
 export const ZX_COLORS = {
@@ -117,6 +128,9 @@ export function buildInstitutionalFooter(options: {
     Security &amp; Disclosure: <a href="mailto:security@zayron-x.co" style="color:${ZX_COLORS.muted};text-decoration:none;">security@zayron-x.co</a>
   </div>
   <div style="margin-bottom:10px;color:${ZX_COLORS.subtle};font-size:11px;line-height:18px;">${escapeHtml(contextLine)}</div>
+  <div style="margin-bottom:10px;">
+    ${ZX_SOCIAL_LINKS.map((link) => `<a href="${link.href}" style="color:${ZX_COLORS.muted};text-decoration:none;">${link.label}</a>`).join(' &nbsp;&middot;&nbsp; ')}
+  </div>
   <div style="color:${ZX_COLORS.subtle};font-size:11px;line-height:18px;">
     ${unsubHtml}&copy; 2026 ZAYRON-X. All rights reserved.
   </div>
@@ -135,6 +149,7 @@ export function buildInstitutionalFooterText(options: {
     'ZAYRON-X · Cyber Threat Intelligence Platform',
     'About Platform: https://zayron-x.co/about | Intelligence: https://zayron-x.co/intelligence | API Docs: https://zayron-x.co/developers | Security: https://zayron-x.co/.well-known/security.txt | Privacy: https://zayron-x.co/privacy',
     'Website: zayron-x.co | Intelligence Desk: intel@zayron-x.co | Security & Disclosure: security@zayron-x.co',
+    ZX_SOCIAL_LINKS.map((link) => `${link.label}: ${link.href}`).join(' | '),
     contextLine,
   ];
   if (options.unsubscribeUrl) lines.push(`Unsubscribe: ${options.unsubscribeUrl}`);
@@ -288,50 +303,110 @@ export interface EmailDigestContent {
 }
 
 export function buildEmailDigestHtml(content: EmailDigestContent, unsubscribeUrl: string): string {
-  const newsItems = content.news
-    .map(
-      (n) =>
-        `<tr><td style="padding:12px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};">
-  <div style="font-family:${MONO_STACK};font-size:11px;color:${ZX_COLORS.subtle};margin-bottom:4px;">${escapeHtml(n.severity)} &middot; ${escapeHtml(n.source_name)}</div>
-  <a href="${ZX_SITE_ORIGIN}/news/${encodeURIComponent(n.slug)}" style="font-size:14px;font-weight:600;color:${ZX_COLORS.text};text-decoration:underline;">${escapeHtml(n.title)}</a>
-  <div style="font-size:13px;line-height:20px;color:${ZX_COLORS.muted};margin-top:4px;">${escapeHtml(n.verdict)}</div>
-</td></tr>`,
-    )
-    .join('');
+  const badge = (label: string, tone: 'critical' | 'high' | 'medium' | 'low' | 'kev' | 'pending') => {
+    const palette = {
+      critical: { bg: '#3a1212', fg: '#ff9a9a', border: '#6b2020' },
+      high: { bg: '#3a2410', fg: '#ffb066', border: '#6b3f18' },
+      medium: { bg: '#2c2a12', fg: '#e8d27a', border: '#55511f' },
+      low: { bg: '#14251a', fg: '#8fd6a4', border: '#24523a' },
+      kev: { bg: ZX_COLORS.accent, fg: ZX_COLORS.accentInk, border: ZX_COLORS.accent },
+      pending: { bg: '#1a1a18', fg: ZX_COLORS.muted, border: '#3a3832' },
+    }[tone];
+    return `<span style="display:inline-block;padding:3px 7px;border:1px solid ${palette.border};background:${palette.bg};color:${palette.fg};font-family:${MONO_STACK};font-size:10px;letter-spacing:1px;text-transform:uppercase;white-space:nowrap;">${escapeHtml(label)}</span>`;
+  };
 
-  const kevItems = content.kevs
-    .map((k) => {
-      const target = [k.affected_vendor, k.affected_product].filter(Boolean).join(' ');
-      const cvss = k.cvss_score !== null ? ` · CVSS ${k.cvss_score.toFixed(1)}` : '';
-      return `<tr><td style="padding:10px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};font-size:14px;">
-  <a href="${ZX_SITE_ORIGIN}/intelligence/vulnerabilities/${encodeURIComponent(k.cve_id)}" style="font-family:${MONO_STACK};font-weight:600;color:${ZX_COLORS.text};text-decoration:underline;">${escapeHtml(k.cve_id)}</a>
-  <span style="color:${ZX_COLORS.muted};"> &middot; ${escapeHtml(k.severity)}${escapeHtml(cvss)}${target ? ` &middot; ${escapeHtml(target)}` : ''}</span>
+  const takeaway = (severity: ReturnType<typeof resolveVulnerabilitySeverity>): string => {
+    if (severity.kev) return 'Apply the vendor patch or documented mitigation immediately. Exploitation is confirmed in the wild.';
+    if (severity.band === 'CRITICAL' || severity.band === 'HIGH') return 'Patch internet-facing instances first and confirm the fixed build is deployed.';
+    if (severity.band === 'MEDIUM' || severity.band === 'LOW') return 'Schedule remediation in the next maintenance window and monitor for exploitation.';
+    return 'Track the advisory and re-check once an authoritative score is published.';
+  };
+
+  const resolvedKevs = content.kevs.map((row) => ({
+    row,
+    severity: resolveVulnerabilitySeverity({
+      severity: row.severity,
+      cvss_score: row.cvss_score,
+      is_exploited_in_wild: true,
+    }),
+  }));
+  const criticalCount = resolvedKevs.filter((entry) => entry.severity.band === 'CRITICAL').length;
+
+  const kpi = (value: number, label: string) =>
+    `<td width="33.33%" valign="top" style="padding:0 6px 0 0;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#111110;border:1px solid ${ZX_COLORS.border};">
+    <tr><td style="padding:14px 12px;font-family:${FONT_STACK};">
+      <div style="font-family:${MONO_STACK};font-size:20px;font-weight:700;line-height:24px;color:${ZX_COLORS.text};">${value}</div>
+      <div style="font-family:${MONO_STACK};font-size:9px;letter-spacing:1.2px;text-transform:uppercase;color:${ZX_COLORS.subtle};margin-top:4px;">${escapeHtml(label)}</div>
+    </td></tr>
+  </table>
+</td>`;
+
+  const vulnRows = resolvedKevs
+    .slice(0, 6)
+    .map(({ row, severity }) => {
+      const target = [row.affected_vendor, row.affected_product].filter(Boolean).join(' · ');
+      const cvss = row.cvss_score !== null && Number.isFinite(row.cvss_score) ? ` · CVSS ${row.cvss_score.toFixed(1)}` : '';
+      const tone = severity.kev
+        ? 'kev'
+        : severity.pending
+          ? 'pending'
+          : (severity.band.toLowerCase() as 'critical' | 'high' | 'medium' | 'low');
+      const href = `${ZX_SITE_ORIGIN}/intelligence/vulnerabilities/${encodeURIComponent(row.cve_id)}`;
+      return `<tr><td style="padding:14px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td valign="top" style="font-family:${FONT_STACK};">
+      <a href="${href}" style="font-family:${MONO_STACK};font-size:14px;font-weight:700;color:${ZX_COLORS.text};text-decoration:none;">${escapeHtml(row.cve_id)}</a>
+      <div style="font-size:12px;line-height:18px;color:${ZX_COLORS.subtle};margin-top:3px;">${escapeHtml(target || 'Vendor not reported')}${escapeHtml(cvss)}</div>
+      <div style="font-size:13px;line-height:20px;color:${ZX_COLORS.muted};margin-top:6px;">${escapeHtml(takeaway(severity))}</div>
+      <div style="margin-top:6px;"><a href="${href}" style="font-family:${MONO_STACK};font-size:11px;letter-spacing:.6px;color:${ZX_COLORS.accent};text-decoration:none;">Open advisory &rarr;</a></div>
+    </td>
+    <td width="104" align="right" valign="top">${badge(severity.label, tone)}</td>
+  </tr></table>
 </td></tr>`;
     })
     .join('');
 
-  const malItems = content.malware
-    .map(
-      (m) =>
-        `<tr><td style="padding:10px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};font-size:14px;">
-  <a href="${ZX_SITE_ORIGIN}/intelligence/malware/advisories/${encodeURIComponent(m.id)}" style="font-family:${MONO_STACK};font-weight:600;color:${ZX_COLORS.text};text-decoration:underline;">${escapeHtml(m.id)}</a>
+  const newsRows = content.news
+    .slice(0, 3)
+    .map((n) => {
+      const href = `${ZX_SITE_ORIGIN}/news/${encodeURIComponent(n.slug)}`;
+      return `<tr><td style="padding:14px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};">
+  <a href="${href}" style="font-size:14px;font-weight:600;line-height:21px;color:${ZX_COLORS.text};text-decoration:none;">${escapeHtml(n.title)}</a>
+  <div style="font-size:13px;line-height:20px;color:${ZX_COLORS.muted};margin-top:4px;">${escapeHtml(n.verdict)}</div>
+  <div style="margin-top:6px;"><a href="${href}" style="font-family:${MONO_STACK};font-size:11px;letter-spacing:.6px;color:${ZX_COLORS.accent};text-decoration:none;">Read dossier &rarr;</a> <span style="font-family:${MONO_STACK};font-size:10px;color:${ZX_COLORS.subtle};">&middot; ${escapeHtml(n.source_name)}</span></div>
+</td></tr>`;
+    })
+    .join('');
+
+  const malRows = content.malware
+    .slice(0, 3)
+    .map((m) => {
+      const href = `${ZX_SITE_ORIGIN}/intelligence/malware/advisories/${encodeURIComponent(m.id)}`;
+      return `<tr><td style="padding:12px 0;border-bottom:1px solid ${ZX_COLORS.border};font-family:${FONT_STACK};font-size:14px;">
+  <a href="${href}" style="font-family:${MONO_STACK};font-weight:600;color:${ZX_COLORS.text};text-decoration:none;">${escapeHtml(m.id)}</a>
   <span style="color:${ZX_COLORS.muted};"> &mdash; ${escapeHtml(m.title)}</span>
-</td></tr>`,
-    )
+</td></tr>`;
+    })
     .join('');
 
   const section = (heading: string, rows: string) =>
     rows
-      ? `<div style="margin:24px 0 8px 0;font-family:${MONO_STACK};font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:${ZX_COLORS.subtle};">${escapeHtml(heading)}</div>
+      ? `<div style="margin:24px 0 8px 0;font-family:${MONO_STACK};font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:${ZX_COLORS.subtle};">${escapeHtml(heading)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid ${ZX_COLORS.border};">${rows}</table>`
       : '';
 
   const body = [
-    `<div style="font-family:${MONO_STACK};font-size:11px;letter-spacing:1.2px;color:${ZX_COLORS.subtle};text-transform:uppercase;margin-bottom:8px;">Daily Threat Briefing &middot; ${escapeHtml(content.dateLabel)}</div>`,
-    `<h1 style="margin:0 0 12px 0;font-family:${FONT_STACK};font-size:22px;font-weight:600;line-height:30px;letter-spacing:-0.02em;color:${ZX_COLORS.text};">Verified Intelligence Summary</h1>`,
-    section('Newsroom Briefings', newsItems),
-    section('CISA KEV Additions', kevItems),
-    section('Supply-Chain Advisories', malItems),
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:20px;"><tr>
+<td style="font-family:${MONO_STACK};font-size:10px;letter-spacing:1.6px;text-transform:uppercase;color:${ZX_COLORS.accent};">Daily Threat Briefing</td>
+<td align="right" style="font-family:${MONO_STACK};font-size:10px;letter-spacing:1px;color:${ZX_COLORS.subtle};">${escapeHtml(content.dateLabel)}</td>
+</tr></table>`,
+    `<h1 style="margin:0 0 6px 0;font-family:${FONT_STACK};font-size:25px;font-weight:600;line-height:32px;letter-spacing:-0.02em;color:${ZX_COLORS.text};">Executive SOC Briefing</h1>`,
+    `<p style="margin:0 0 20px 0;font-family:${FONT_STACK};font-size:14px;line-height:22px;color:${ZX_COLORS.muted};">Verified exploitation, scored vulnerabilities and defensive priorities for the last 24 hours.</p>`,
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 4px 0;"><tr>${kpi(content.kevs.length, 'CISA KEV')}${kpi(criticalCount, 'Critical CVEs')}${kpi(content.news.length, 'Briefings')}</tr></table>`,
+    section('Top Vulnerabilities', vulnRows),
+    section('Neural Newsroom Briefings', newsRows),
+    section('Supply-Chain Advisories', malRows),
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 8px 0;"><tr>
 <td style="background:${ZX_COLORS.accent};border-radius:2px;">
 <a href="${ZX_SITE_ORIGIN}/intelligence" style="display:inline-block;padding:12px 22px;font-family:${FONT_STACK};font-size:14px;font-weight:700;color:${ZX_COLORS.accentInk};text-decoration:none;">Open Platform &rarr;</a>
@@ -339,7 +414,7 @@ export function buildEmailDigestHtml(content: EmailDigestContent, unsubscribeUrl
   ].join('\n');
 
   return renderEmailShell({
-    preheader: `Verified CVEs, KEV additions and supply-chain advisories for ${content.dateLabel}.`,
+    preheader: `Executive SOC briefing for ${content.dateLabel}: ${criticalCount} critical, ${content.kevs.length} CISA KEV and ${content.news.length} briefings.`,
     headerLabel: 'ZAYRON-X Daily Threat Briefing',
     bodyHtml: body,
     footerHtml: buildInstitutionalFooter({ unsubscribeUrl }),
@@ -347,30 +422,42 @@ export function buildEmailDigestHtml(content: EmailDigestContent, unsubscribeUrl
 }
 
 export function buildEmailDigestText(content: EmailDigestContent, unsubscribeUrl: string): string {
+  const resolvedKevs = content.kevs.map((row) => ({
+    row,
+    severity: resolveVulnerabilitySeverity({
+      severity: row.severity,
+      cvss_score: row.cvss_score,
+      is_exploited_in_wild: true,
+    }),
+  }));
+  const criticalCount = resolvedKevs.filter((entry) => entry.severity.band === 'CRITICAL').length;
   const lines: string[] = [
     `ZAYRON-X Daily Threat Briefing (${content.dateLabel})`,
     '',
+    `CISA KEV: ${content.kevs.length} | Critical CVEs: ${criticalCount} | Briefings: ${content.news.length}`,
+    '',
   ];
-  if (content.news.length > 0) {
-    lines.push('NEWSROOM BRIEFINGS');
-    for (const n of content.news) {
-      lines.push(`- [${n.severity}] ${n.title} (${n.source_name})`);
-      lines.push(`  ${ZX_SITE_ORIGIN}/news/${encodeURIComponent(n.slug)}`);
+  if (resolvedKevs.length > 0) {
+    lines.push('TOP VULNERABILITIES');
+    for (const { row: k, severity } of resolvedKevs.slice(0, 6)) {
+      const target = [k.affected_vendor, k.affected_product].filter(Boolean).join(' ');
+      lines.push(`- ${k.cve_id} [${severity.label}]${target ? ` ${target}` : ''}`);
+      lines.push(`  ${ZX_SITE_ORIGIN}/intelligence/vulnerabilities/${encodeURIComponent(k.cve_id)}`);
     }
     lines.push('');
   }
-  if (content.kevs.length > 0) {
-    lines.push('CISA KEV ADDITIONS');
-    for (const k of content.kevs) {
-      lines.push(
-        `- ${k.cve_id} (${k.severity}) — ${ZX_SITE_ORIGIN}/intelligence/vulnerabilities/${encodeURIComponent(k.cve_id)}`,
-      );
+  if (content.news.length > 0) {
+    lines.push('NEURAL NEWSROOM BRIEFINGS');
+    for (const n of content.news.slice(0, 3)) {
+      lines.push(`- ${n.title} (${n.source_name})`);
+      lines.push(`  ${n.verdict}`);
+      lines.push(`  Read dossier: ${ZX_SITE_ORIGIN}/news/${encodeURIComponent(n.slug)}`);
     }
     lines.push('');
   }
   if (content.malware.length > 0) {
     lines.push('SUPPLY-CHAIN ADVISORIES');
-    for (const m of content.malware) {
+    for (const m of content.malware.slice(0, 3)) {
       lines.push(
         `- ${m.id}: ${m.title} — ${ZX_SITE_ORIGIN}/intelligence/malware/advisories/${encodeURIComponent(m.id)}`,
       );

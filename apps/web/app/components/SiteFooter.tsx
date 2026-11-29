@@ -5,9 +5,10 @@ import { routes } from "../lib/routes";
  * channel; every entry here is a real, verified ZAYRON-X profile.
  */
 const social = [
-  { label: "ZAYRON-X on Telegram", href: "https://t.me/zayronxai", icon: "telegram" as const },
-  { label: "ZAYRON-X on LinkedIn", href: "https://www.linkedin.com/company/zayron-x", icon: "linkedin" as const },
+  { label: "ZAYRON-X on Bluesky", href: "https://bsky.app/profile/zayron-x.co", icon: "bluesky" as const },
   { label: "ZAYRON-X on X", href: "https://x.com/zayron_x", icon: "x" as const },
+  { label: "ZAYRON-X on LinkedIn", href: "https://www.linkedin.com/company/zayron-x", icon: "linkedin" as const },
+  { label: "ZAYRON-X on Telegram", href: "https://t.me/zayronxai", icon: "telegram" as const },
 ];
 
 const columns: Array<{ title: string; links: Array<{ label: string; href: string }> }> = [
@@ -47,7 +48,15 @@ const columns: Array<{ title: string; links: Array<{ label: string; href: string
   },
 ];
 
-function SocialIcon({ icon }: { icon: "telegram" | "linkedin" | "x" }) {
+function SocialIcon({ icon }: { icon: "bluesky" | "telegram" | "linkedin" | "x" }) {
+  if (icon === "bluesky") {
+    // Official Bluesky butterfly, monochrome, inheriting the footer icon colour.
+    return (
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M12 10.8c-1.087-2.114-4.046-6.053-6.798-7.995C2.566.944 1.561 1.266.902 1.565.139 1.908 0 3.08 0 3.768c0 .69.378 5.65.543 6.495.746 3.688 3.104 4.283 5.03 4.943-1.306.288-2.434.646-2.997 1.395-.664.867-.548 2.077-.416 2.963.36 2.415 2.751 3.235 4.7 3.235 1.55 0 2.86-.457 3.74-1.035.88.578 2.19 1.035 3.74 1.035 1.949 0 4.34-.82 4.7-3.235.132-.886.248-2.096-.416-2.963-.563-.749-1.691-1.107-2.997-1.395 1.926-.66 4.284-1.255 5.03-4.943C23.622 9.418 24 4.458 24 3.768c0-.688-.139-1.86-.902-2.203-.659-.299-1.664-.621-4.3 1.24C16.046 4.747 13.087 8.686 12 10.8z" />
+      </svg>
+    );
+  }
   if (icon === "x") {
     // Official X mark, monochrome, inheriting the footer's icon colour.
     return (

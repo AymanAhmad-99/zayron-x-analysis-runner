@@ -256,7 +256,7 @@ async function projectVulnerabilityReadModel(
   const id = readModelIdFor(cve);
   const severity = (item.severity || (item.cvss?.score !== undefined
     ? item.cvss.score >= 9 ? 'CRITICAL' : item.cvss.score >= 7 ? 'HIGH' : item.cvss.score >= 4 ? 'MEDIUM' : 'LOW'
-    : undefined) || 'UNKNOWN').toUpperCase();
+    : undefined) || 'PENDING_CVSS').toUpperCase();
   const exploitation = exploitationReadModelSignal(item.exploitation);
   const exploited = exploitation.flag;
   const observed = [

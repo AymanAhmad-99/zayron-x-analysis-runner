@@ -18,6 +18,7 @@ import {
   CVESourceAdapter,
   mapCisaKevRecord,
   validateStructuredCVERecord,
+  persistedSeverity,
 } from '@zayron/intelligence';
 import {
   dispatchVulnerabilityAnalysis as dispatchAnalysis,
@@ -1130,7 +1131,7 @@ CRITICAL RULES:
               resolvedCve,
               `${resolvedCve} Security Advisory`,
               finalSummary,
-              result.severity.toUpperCase(),
+              persistedSeverity({ severity: result.severity, is_exploited_in_wild: exploitation.flag }),
               exploitation.flag,
               exploitation.signal,
               exploitation.signal,
@@ -1642,7 +1643,7 @@ export default class IngestWorker extends WorkerEntrypoint<Env> {
           `INSERT INTO vulnerabilities (id, cve_id, title, description, severity, is_exploited_in_wild, published_at, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
            ON CONFLICT(cve_id) DO UPDATE SET is_exploited_in_wild = CASE WHEN ? = -1 THEN vulnerabilities.is_exploited_in_wild ELSE ? END, updated_at = datetime('now')`
-        ).bind(cveDbId, resolvedCve, `${resolvedCve} Security Advisory`, event.summary, event.severity.toUpperCase(), replayExploitation.flag, sourceMessage.published_at || new Date().toISOString(), replayExploitation.signal, replayExploitation.signal).run();
+        ).bind(cveDbId, resolvedCve, `${resolvedCve} Security Advisory`, event.summary, persistedSeverity({ severity: event.severity, is_exploited_in_wild: replayExploitation.flag }), replayExploitation.flag, sourceMessage.published_at || new Date().toISOString(), replayExploitation.signal, replayExploitation.signal).run();
       }
 
       const relations = extractGraphRelations({ eventId: event.id, evidenceId: evidence.id, actors, malware, cves, ipv4s, sha256s, ttps, confidence: Number(event.confidence || 0.5) });

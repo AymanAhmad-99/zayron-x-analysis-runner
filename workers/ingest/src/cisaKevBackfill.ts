@@ -95,7 +95,7 @@ export const KEV_UPSERT_SQL = `
     provenance_state, provenance_source, provenance_updated_at,
     created_at, updated_at
   ) VALUES (
-    ?, ?, ?, ?, 'UNKNOWN', 1,
+    ?, ?, ?, ?, 'PENDING_CVSS', 1,
     ?, ?, ?,
     ?, ?, ?,
     'AUTHORITATIVE_VERIFIED', 'cisa-kev', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
@@ -103,6 +103,11 @@ export const KEV_UPSERT_SQL = `
   )
   ON CONFLICT(cve_id) DO UPDATE SET
     is_exploited_in_wild = 1,
+    -- PHASE 15 — never keep a broken UNKNOWN; KEV rows are elevated at the
+    -- read boundary, and an unscored row is an honest Pending CVSS.
+    severity = CASE
+      WHEN COALESCE(vulnerabilities.severity, '') IN ('', 'UNKNOWN', 'UNCLASSIFIED') THEN 'PENDING_CVSS'
+      ELSE vulnerabilities.severity END,
     kev_due_date = COALESCE(excluded.kev_due_date, vulnerabilities.kev_due_date),
     kev_date_added = COALESCE(excluded.kev_date_added, vulnerabilities.kev_date_added),
     known_ransomware_campaign_use = COALESCE(excluded.known_ransomware_campaign_use, vulnerabilities.known_ransomware_campaign_use),

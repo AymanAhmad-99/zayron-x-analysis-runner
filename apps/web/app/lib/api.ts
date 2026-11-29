@@ -1,6 +1,7 @@
 import { VULNERABILITY_INTELLIGENCE_TYPE } from "./taxonomy";
 import { apiFetch, getApiBaseUrl } from "./siteConfig";
 import { projectVulnerabilityReportPublicRead, type AnalysisAvailability, type AuthoritativeAdvisory, type ReportIntegrityInput } from "../../../../packages/intelligence/src/vulnerability/reportIntegrity";
+import { normalizeVulnerabilityClassification } from "../../../../packages/intelligence/src/vulnerability/classification";
 
 /** EPSS is a probability in [0, 1]; sentinels, partial numbers and non-finite values are unavailable. */
 export function formatEpss(epss?: { score?: unknown; percentile?: unknown; status?: unknown }) {
@@ -22,7 +23,7 @@ export type ApiState = "success" | "empty" | "not_found" | "error";
 export interface ApiResult<T> { state: ApiState; data: T | null; error?: string; }
 export interface IntelligenceRecord { id: string; title?: string; summary?: string; severity?: string; status?: string; confidence?: number; type?: string; updatedAt?: string; }
 export interface IntelligenceList { items: IntelligenceRecord[]; total?: number; nextCursor?: string | null; }
-export interface VulnerabilityRecord { id?: string; intelligence_id?: string; title?: string; summary?: string; severity?: string; confidence?: number | Record<string, unknown>; status?: string; source_title?: string; source_id?: string; updated_at?: string; created_at?: string; affected_vendor?: string; affected_product?: string; }
+export interface VulnerabilityRecord { id?: string; intelligence_id?: string; title?: string; summary?: string; severity?: string; severity_band?: string; category?: string; confidence?: number | Record<string, unknown>; status?: string; source_title?: string; source_id?: string; updated_at?: string; created_at?: string; affected_vendor?: string; affected_product?: string; }
 export interface VulnerabilityList { items: VulnerabilityRecord[]; total: number; limit: number; offset: number; }
 export interface MalwareRecord { id?: string; intelligence_id?: string; title?: string; summary?: string; intelligence_type?: string; categories?: unknown[]; subcategories?: unknown[]; entities?: unknown[]; severity?: string; confidence?: number | Record<string, unknown>; status?: string; source_title?: string; source_id?: string; created_at?: string; updated_at?: string; }
 export interface ExploitRecord extends MalwareRecord { vulnerability_id?: string; vulnerability_ids?: string[]; cve?: string; cves?: string[]; }
@@ -696,7 +697,7 @@ export async function getVulnerabilityDetail(id: string): Promise<ApiResult<Vuln
             title: (d.title as string) || `${cveId} Security Advisory`,
             summary: (d.description as string) || `Authoritative intelligence advisory for ${cveId}`,
             body: (d.description as string) || `Authoritative intelligence advisory for ${cveId}`,
-            severity: (d.severity as string) || 'HIGH',
+            severity: normalizeVulnerabilityClassification(d).severity_label,
             // Wave 4B — pass the API value through; never synthesize a score.
             confidence: typeof d.confidence === 'number' ? d.confidence : undefined,
             // PHASE 9A (F8) — storage value mapped to English for display.
@@ -776,8 +777,11 @@ export async function getVulnerabilities(params: { limit?: number; offset?: numb
     const payload = await response.json() as { data?: Record<string, unknown>[]; meta?: { total?: number; limit?: number; offset?: number } };
     const rawItems = Array.isArray(payload.data) ? payload.data : [];
     const items: VulnerabilityRecord[] = rawItems.map((r) => {
-              const cveId = (r.cve_id as string) || (r.id as string) || "";
+        const cveId = (r.cve_id as string) || (r.id as string) || "";
         const isExploited = Boolean(r.is_exploited_in_wild);
+        // PHASE 15 — normalize the stored row at the read boundary. Zero extra
+        // D1 reads: the classifier only uses fields already in `r`.
+        const classification = normalizeVulnerabilityClassification(r);
         return {
           id: cveId,
           intelligence_id: cveId,
@@ -787,7 +791,9 @@ export async function getVulnerabilities(params: { limit?: number; offset?: numb
           affected_product: typeof r.affected_product === "string" ? r.affected_product : undefined,
         title: (r.title as string) || (cveId ? `${cveId} Security Advisory` : "Vulnerability Advisory"),
         summary: (r.description as string) || "",
-        severity: (r.severity as string) || "UNKNOWN",
+        severity: classification.severity_label,
+        severity_band: classification.severity,
+        category: classification.category,
         // Wave 4B — no client-side confidence synthesis. The API either returned a
         // confidence or it did not; a derived score is fabricated authority.
         confidence: typeof r.confidence === "number" ? r.confidence : undefined,

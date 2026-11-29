@@ -167,6 +167,9 @@ const SUITES = [
   // PHASE 14 — multi-platform syndication worker (Bluesky ATProto live,
   // X OAuth1 threads, LinkedIn executive briefs, D1/RSS signal gate & sameAs).
   'tests/unit/phase14_syndicate_worker.test.ts',
+  // PHASE 15 — Bluesky social icon, executive SOC daily briefing and the
+  // deterministic severity/category fallback that removes `Unclassified`.
+  'tests/unit/phase15_social_newsletter_classification.test.tsx',
 ];
 // Explicitly NOT in the gate (network/live-endpoint class, Phase 12.26 baseline):
 // corpus_pipeline_integrity, corpus_scale_test, deployment_guard,
