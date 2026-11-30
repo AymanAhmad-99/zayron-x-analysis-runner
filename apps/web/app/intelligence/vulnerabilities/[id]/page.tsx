@@ -7,6 +7,7 @@ import { RelatedBriefings } from "../../../components/RelatedBriefings";
 import { IntelAlertStrip } from "../../../components/IntelAlertStrip";
 import { getRelatedNewsForEntity } from "../../../lib/news";
 import { articleJsonLd, serializeJsonLd } from "../../../lib/jsonLd";
+import { resolveVulnerabilityJsonLdDates } from "../../../lib/isoTimestamp";
 import { getSiteUrl, getTurnstileSiteKey, isPreviewDeployment } from "../../../lib/siteConfig";
 import { buildOpenGraph, resolvePageRobots, vulnerabilitySeoTitle } from "../../../lib/seo";
 
@@ -173,6 +174,15 @@ export default async function VulnerabilityDetailPage({ params }: Props) {
       inDefinedTermSet: "https://attack.mitre.org/",
     }));
   const mentions = [...cweMentions, ...attackMentions];
+  // PHASE 0.1 — JSON-LD dates are resolved from source facts, not from a legacy
+  // ingest-event datetime: the advisory's own publication date wins for
+  // `datePublished`, and every value is strict ISO-8601 UTC.
+  const jsonLdDates = resolveVulnerabilityJsonLdDates({
+    reportPublishedAt: report.published_at,
+    reportModifiedAt: report.modified_at,
+    advisoryPublishedAt: advisory?.published_at,
+    advisorySourceModifiedAt: advisory?.source_modified_at,
+  });
   const jsonLd =
     report && !isWithheld(report)
       ? articleJsonLd({
@@ -184,15 +194,8 @@ export default async function VulnerabilityDetailPage({ params }: Props) {
           description: clampDescription(realDescription(report)) ?? null,
           // Real SOURCE timestamps only. `updated_at` is a daily ingest touch and
           // is deliberately never used as the modified date.
-          datePublished: report.published_at ?? null,
-          // PHASE 16D.3 — a dossier-less CVE has no report row, so fall back to
-          // the advisory's REAL stored last-modified date before the publish
-          // date; never to the daily ingest touch.
-          dateModified:
-            report.modified_at ??
-            advisory?.source_modified_at ??
-            report.published_at ??
-            null,
+          datePublished: jsonLdDates.datePublished,
+          dateModified: jsonLdDates.dateModified,
           about,
           mentions,
           breadcrumbs: [

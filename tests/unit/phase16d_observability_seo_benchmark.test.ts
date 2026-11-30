@@ -184,12 +184,24 @@ describe("PHASE 16D TechArticle JSON-LD", () => {
     const page = readFileSync("apps/web/app/intelligence/vulnerabilities/[id]/page.tsx", "utf8");
     expect(page).not.toContain("dateModified: report.updated_at");
     expect(page).not.toContain("advisory?.modified_at");
-    // PHASE 16D.3 — the report row's date, then the advisory's REAL modified
-    // date (no ingest-touch fallback), then the publish date.
-    expect(page).toContain("report.modified_at ??");
-    expect(page).toContain("advisory?.source_modified_at ??");
-    expect(page).toContain("report.published_at ??");
+    // PHASE 0.1 — the JSON-LD date chain lives in the resolver now, so the page
+    // passes only REAL dates: report modified, advisory last-modified, publish.
+    expect(page).toContain("reportModifiedAt: report.modified_at");
+    expect(page).toContain("advisorySourceModifiedAt: advisory?.source_modified_at");
+    expect(page).toContain("reportPublishedAt: report.published_at");
+    expect(page).toContain("dateModified: jsonLdDates.dateModified");
     expect(page).toContain("canonicalPath(id.toUpperCase())");
+
+    // PHASE 16D.3 order is preserved inside the resolver, and the ingest touch
+    // (`updated_at`) is never an input.
+    const resolver = readFileSync("apps/web/app/lib/isoTimestamp.ts", "utf8");
+    expect(resolver).not.toContain("updated_at");
+    const reportModified = resolver.indexOf("toIsoUtc(input.reportModifiedAt)");
+    const advisoryModified = resolver.indexOf("toIsoUtc(input.advisorySourceModifiedAt)");
+    const publishedFallback = resolver.indexOf("reportPublished,", advisoryModified);
+    expect(reportModified).toBeGreaterThan(-1);
+    expect(advisoryModified).toBeGreaterThan(reportModified);
+    expect(publishedFallback).toBeGreaterThan(advisoryModified);
   });
 
   test("BRAND_SAME_AS is one unified list, including Bluesky", () => {

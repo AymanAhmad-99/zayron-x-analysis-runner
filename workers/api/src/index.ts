@@ -105,6 +105,7 @@ import {
   loadServableMalwareReportIndex,
   type MalwareReportStore,
 } from './malwareReportReadGate';
+import { toIsoUtc } from './isoTimestamp';
 import { withSecurityBoundary, deriveTelegramEventId, checkAndRecordReplay, updateReplayStatus, RateLimiter, rateLimitedResponse } from './security';
 import {
   API_KEY_TIERS,
@@ -5584,10 +5585,13 @@ const worker = {
                 url: e.url
               })),
               relations: relationRows,
-              created_at: eventRow?.created_at || vulnRow?.created_at,
-              updated_at: eventRow?.updated_at || vulnRow?.updated_at,
-              first_seen_at: eventRow?.first_seen_at || vulnRow?.published_at,
-              published_at: eventRow?.first_seen_at || vulnRow?.published_at || eventRow?.created_at,
+              // PHASE 0.1 — legacy intelligence_events rows hold SQLite datetimes
+              // (YYYY-MM-DD HH:MM:SS). Every timestamp leaves this boundary as
+              // strict ISO-8601 UTC, so no consumer receives a non-ISO instant.
+              created_at: toIsoUtc(eventRow?.created_at || vulnRow?.created_at),
+              updated_at: toIsoUtc(eventRow?.updated_at || vulnRow?.updated_at),
+              first_seen_at: toIsoUtc(eventRow?.first_seen_at || vulnRow?.published_at),
+              published_at: toIsoUtc(eventRow?.first_seen_at || vulnRow?.published_at || eventRow?.created_at),
               // PHASE 16D.2 — the strict tier and the bounded reverse feed are
               // part of the canonical detail contract on THIS path too.
               index_tier: Number(vulnRow?.index_tier) === 1 ? 1 : 2,
