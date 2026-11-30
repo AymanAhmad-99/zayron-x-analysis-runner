@@ -69,10 +69,17 @@ describe("PHASE 16B — operational priority is separate from severity", () => {
     expect(priorityLabel("P0")).toBe("P0 · CISA KEV");
   });
 
-  test("P1 covers critical impact, EPSS >= 0.70 and a PoC on a High", () => {
+  test("P1 covers critical impact and EPSS >= 0.70", () => {
     expect(resolveOperationalPriority({ cvss_score: 9.8 })).toBe("P1");
     expect(resolveOperationalPriority({ epss_score: 0.7 })).toBe("P1");
-    expect(resolveOperationalPriority({ severity: "HIGH", has_poc: 1 })).toBe("P1");
+  });
+
+  test("a public PoC no longer promotes a HIGH row to P1", () => {
+    // PHASE 17.05 — the golden-100 benchmark defines priority from impact and
+    // KEV only. A public PoC is a discovery signal, not an impact promotion, and
+    // a mirror-farm PoC must never look like an escalation.
+    expect(resolveOperationalPriority({ severity: "HIGH", has_poc: 1 })).toBe("P2");
+    expect(resolveOperationalPriority({ severity: "HIGH", public_poc_status: "OBSERVED" })).toBe("P2");
   });
 
   test("P2 and P3 cover the remaining triage bands", () => {
