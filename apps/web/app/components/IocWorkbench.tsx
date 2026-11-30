@@ -67,18 +67,89 @@ function ttlLabel(expiresAt: string | null | undefined, now: number | null) {
   return `${Math.max(1, Math.floor(ms / 3_600_000))}h`;
 }
 
+/**
+ * PHASE 0.3 — safely format both legacy SQLite timestamps (`YYYY-MM-DD HH:MM:SS`)
+ * and normalized ISO-8601 UTC strings (`YYYY-MM-DDTHH:MM:SSZ`) without doubling `Z`
+ * or calling `.toISOString()` on an invalid `Date`.
+ */
+export function formatIngestTimestamp(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== "string") return "—";
+  const trimmed = raw.trim();
+  if (!trimmed) return "—";
+  const base = trimmed.includes(" ") && !trimmed.includes("T") ? trimmed.replace(" ", "T") : trimmed;
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(base);
+  const parsed = new Date(hasZone ? base : `${base}Z`);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return `${parsed.toISOString().slice(0, 16).replace("T", " ")}Z`;
+}
+
+export function buildIocTelemetry(data: IocStats | null) {
+  const byType = data?.active_by_type && typeof data.active_by_type === "object" ? data.active_by_type : {};
+  const topFamilies = Array.isArray(data?.top_families_24h) ? data.top_families_24h : [];
+  const leadFamily = topFamilies[0];
+  return [
+    {
+      label: "ACTIVE IOCs",
+      value: data ? String(data.active_total ?? 0) : "—",
+      note: data ? `${Object.keys(byType).length} types` : "loading",
+    },
+    {
+      label: "FIREWALL-READY EDL",
+      value: data ? String(data.edl_ready ?? 0) : "—",
+      note: "confidence ≥ 85",
+    },
+    {
+      label: "TOP 24H FAMILIES",
+      value:
+        topFamilies.length > 0
+          ? topFamilies
+              .slice(0, 2)
+              .map((f) => String(f?.family ?? "").trim())
+              .filter(Boolean)
+              .join(", ") || "—"
+          : "—",
+      note: leadFamily && typeof leadFamily.count === "number" ? `${leadFamily.count} indicators` : "no family activity",
+    },
+    {
+      label: "OPENSSF PACKAGES",
+      value: data ? String(data.openssf_dossiers ?? 0) : "—",
+      note: "MAL-* dossiers",
+    },
+    {
+      label: "LAST VERIFIED INGEST",
+      value: formatIngestTimestamp(data?.last_ingest_at),
+      note: "UTC",
+    },
+    {
+      label: "CLOUDFLARE RADAR",
+      value: data?.latest_radar_pulse?.pulse_date ? String(data.latest_radar_pulse.pulse_date) : "PENDING",
+      note: data?.latest_radar_pulse ? "daily pulse stored" : "token not yet on ingest",
+    },
+  ];
+}
+
 function VerdictPill({ status }: { status: string }) {
   const normalized = String(status || "").toUpperCase();
   const tone = normalized === "ACTIVE" ? "active" : normalized === "EXPIRED" ? "expired" : "unknown";
   return <span className={`ioc-verdict ${tone}`}>{normalized === "NOT_FOUND" ? "NOT FOUND" : normalized}</span>;
 }
 
-export function IocWorkbench({ initialQuery = "" }: { initialQuery?: string }) {
-  const [stats, setStats] = useState<IocStats | null>(null);
+export function IocWorkbench({
+  initialQuery = "",
+  initialStats = null,
+  initialRows,
+}: {
+  initialQuery?: string;
+  initialStats?: IocStats | null;
+  initialRows?: IocFeedItem[];
+}) {
+  const [stats, setStats] = useState<IocStats | null>(initialStats);
   const [statsError, setStatsError] = useState("");
   const [filter, setFilter] = useState<FilterId>("all");
-  const [rows, setRows] = useState<IocFeedItem[]>([]);
-  const [rowsState, setRowsState] = useState<"loading" | "ready" | "error">("loading");
+  const [rows, setRows] = useState<IocFeedItem[]>(initialRows ?? []);
+  const [rowsState, setRowsState] = useState<"loading" | "ready" | "error">(
+    initialRows ? "ready" : "loading",
+  );
   const [rowsError, setRowsError] = useState("");
   const [query, setQuery] = useState(initialQuery);
   const [lookup, setLookup] = useState<IocLookupResult | null>(null);
@@ -167,29 +238,7 @@ export function IocWorkbench({ initialQuery = "" }: { initialQuery?: string }) {
     void runLookup(value);
   };
 
-  const telemetry = useMemo(() => {
-    const data = stats;
-    return [
-      { label: "ACTIVE IOCs", value: data ? String(data.active_total) : "—", note: data ? `${Object.keys(data.active_by_type).length} types` : "loading" },
-      { label: "FIREWALL-READY EDL", value: data ? String(data.edl_ready) : "—", note: "confidence ≥ 85" },
-      {
-        label: "TOP 24H FAMILIES",
-        value: data && data.top_families_24h.length > 0 ? data.top_families_24h.slice(0, 2).map((f) => f.family).join(", ") : "—",
-        note: data && data.top_families_24h.length > 0 ? `${data.top_families_24h[0].count} indicators` : "no family activity",
-      },
-      { label: "OPENSSF PACKAGES", value: data ? String(data.openssf_dossiers) : "—", note: "MAL-* dossiers" },
-      {
-        label: "LAST VERIFIED INGEST",
-        value: data?.last_ingest_at ? new Date(data.last_ingest_at.replace(" ", "T") + "Z").toISOString().slice(0, 16).replace("T", " ") + "Z" : "—",
-        note: "UTC",
-      },
-      {
-        label: "CLOUDFLARE RADAR",
-        value: data?.latest_radar_pulse ? data.latest_radar_pulse.pulse_date : "PENDING",
-        note: data?.latest_radar_pulse ? "daily pulse stored" : "token not yet on ingest",
-      },
-    ];
-  }, [stats]);
+  const telemetry = useMemo(() => buildIocTelemetry(stats), [stats]);
 
   return (
     <RouteShell
@@ -247,10 +296,10 @@ export function IocWorkbench({ initialQuery = "" }: { initialQuery?: string }) {
               <>
                 <div className="ioc-confidence">
                   <span>CONFIDENCE</span>
-                  <div role="img" aria-label={`Confidence ${lookup.data.confidence} of 100`}>
-                    <i style={{ width: `${Math.max(0, Math.min(100, lookup.data.confidence))}%` }} />
+                  <div role="img" aria-label={`Confidence ${Number(lookup.data.confidence) || 0} of 100`}>
+                    <i style={{ width: `${Math.max(0, Math.min(100, Number(lookup.data.confidence) || 0))}%` }} />
                   </div>
-                  <strong>{lookup.data.confidence}/100</strong>
+                  <strong>{Number(lookup.data.confidence) || 0}/100</strong>
                 </div>
                 <dl className="ioc-lookup-facts">
                   <div><dt>TYPE</dt><dd>{lookup.data.type}</dd></div>
@@ -264,13 +313,16 @@ export function IocWorkbench({ initialQuery = "" }: { initialQuery?: string }) {
                       )}
                     </dd>
                   </div>
-                  <div><dt>SOURCES</dt><dd>{lookup.data.sources.length > 0 ? lookup.data.sources.join(", ") : "—"}</dd></div>
-                  <div><dt>SEEN</dt><dd>{lookup.data.seen_count}×</dd></div>
+                  <div>
+                    <dt>SOURCES</dt>
+                    <dd>{Array.isArray(lookup.data.sources) && lookup.data.sources.length > 0 ? lookup.data.sources.join(", ") : "—"}</dd>
+                  </div>
+                  <div><dt>SEEN</dt><dd>{lookup.data.seen_count ?? 1}×</dd></div>
                   <div><dt>ASN</dt><dd>{lookup.data.asn ? `${lookup.data.asn}${lookup.data.asn_name ? ` · ${lookup.data.asn_name}` : ""}` : "not enriched"}</dd></div>
                   <div><dt>COUNTRY</dt><dd>{lookup.data.country || "not enriched"}</dd></div>
                   <div><dt>EXPIRES</dt><dd>{lookup.data.expires_at || "—"}</dd></div>
                 </dl>
-                {lookup.linked_actors && lookup.linked_actors.length > 0 ? (
+                {Array.isArray(lookup.linked_actors) && lookup.linked_actors.length > 0 ? (
                   <div style={{ marginTop: 10 }}>
                     <span className="ioc-note" style={{ display: "block", marginBottom: 6 }}>
                       ATTRIBUTED THREAT ACTORS ({lookup.total_linked_actors ?? lookup.linked_actors.length})
@@ -334,19 +386,22 @@ export function IocWorkbench({ initialQuery = "" }: { initialQuery?: string }) {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
-                  <tr key={`${row.type}:${row.defanged}`}>
-                    <td>
-                      <code className="ioc-value">{row.defanged}</code>
-                      <CopyButton text={row.defanged} label="Copy" />
-                    </td>
-                    <td>{row.type}</td>
-                    <td>{row.confidence}</td>
-                    <td>{row.family || "unresolved"}</td>
-                    <td>{ttlLabel(row.expires_at, now)}</td>
-                    <td>{row.sources.length > 0 ? row.sources.join(", ") : "—"}</td>
-                  </tr>
-                ))}
+                {rows.map((row, index) => {
+                  const rowSources = Array.isArray(row?.sources) ? row.sources : [];
+                  return (
+                    <tr key={`${row?.type ?? "ioc"}:${row?.defanged ?? ""}:${index}`}>
+                      <td>
+                        <code className="ioc-value">{row.defanged}</code>
+                        <CopyButton text={String(row?.defanged ?? "")} label="Copy" />
+                      </td>
+                      <td>{row?.type ?? "—"}</td>
+                      <td>{row?.confidence ?? "—"}</td>
+                      <td>{row?.family || "unresolved"}</td>
+                      <td>{ttlLabel(row?.expires_at, now)}</td>
+                      <td>{rowSources.length > 0 ? rowSources.join(", ") : "—"}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

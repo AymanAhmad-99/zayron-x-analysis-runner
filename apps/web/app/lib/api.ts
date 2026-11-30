@@ -1076,6 +1076,9 @@ export async function lookupIocValue(value: string): Promise<ApiResult<IocLookup
         status: payload.status ?? "NOT_FOUND",
         found: Boolean(payload.found),
         data: payload.data ?? null,
+        family_slug: payload.family_slug ?? null,
+        linked_actors: Array.isArray(payload.linked_actors) ? payload.linked_actors : [],
+        total_linked_actors: typeof payload.total_linked_actors === "number" ? payload.total_linked_actors : 0,
       },
     };
   } catch {
