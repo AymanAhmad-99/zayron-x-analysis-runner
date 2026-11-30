@@ -34,6 +34,38 @@ const BLANKET_SOURCE_TOKENS = [
 const FORBIDDEN_CONFIDENCE = new Set([0.85, 0.94]);
 const DEBIAN_SALSA = /salsa\.debian\.org/i;
 
+/**
+ * PHASE 16D.3 — the generic catalog URL is NOT a second authority reference.
+ * Shared verbatim with 0047 and `indexTierSql.ts`: a KEV stub whose only
+ * reference is this URL is a 1-signal row and stays Tier 2.
+ */
+export const GENERIC_KEV_CATALOG_URL = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog";
+
+function isSubstantiveReference(ref) {
+  const url = String(ref?.url ?? ref ?? "").trim();
+  if (!/^https?:\/\//i.test(url)) return false;
+  return !url.toLowerCase().startsWith(GENERIC_KEV_CATALOG_URL);
+}
+
+/** A real advisory/vendor/NVD/patch URL, never the generic KEV catalog page. */
+export function hasSubstantiveReference(record) {
+  if (isSubstantiveReference(record?.patch_url)) return true;
+  return asArray(record?.references).some(isSubstantiveReference);
+}
+
+/** Canonical `CWE-\d+` strings from either shape (`["CWE-79"]` or `[{ id }]`). */
+export function normalizeCweIds(value) {
+  const entries = asArray(value);
+  const ids = [];
+  for (const entry of entries) {
+    const raw = typeof entry === "string" ? entry : entry && typeof entry === "object" ? entry.id : null;
+    if (typeof raw !== "string") continue;
+    const token = raw.trim().toUpperCase();
+    if (/^CWE-\d+$/.test(token) && !ids.includes(token)) ids.push(token);
+  }
+  return ids;
+}
+
 export const SEVERITY_BANDS = ["NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
 export function severityFromCvss(score) {
@@ -68,10 +100,8 @@ export function enrichmentSignals(record) {
   if (Number(record.has_poc) === 1) signals.push("poc");
   if (Number(record.has_detection_rule) === 1) signals.push("rule");
   if (Number(record.has_news_link) === 1) signals.push("news");
-  if (
-    Number(record.is_exploited_in_wild) === 1 &&
-    asArray(record.references).some((ref) => /vendor|advisory|nvd\.nist\.gov\/vuln/i.test(String(ref?.url || ref)))
-  ) {
+  if (Number(record.epss_score) >= 0.7) signals.push("epss");
+  if (Number(record.is_exploited_in_wild) === 1 && hasSubstantiveReference(record)) {
     signals.push("kev_refs");
   }
   return signals;
@@ -393,7 +423,8 @@ export function extractSitemapCves(xml) {
 
 export function mapApiRecord(row, extras = {}) {
   const cve = text(row.cve_id).toUpperCase();
-  const cweIds = parseJsonArrayField(row.cwe_ids, row.cwe_ids_json);
+  // PHASE 16D.3 — public CWE contract: canonical `CWE-\d+` strings only.
+  const cweIds = normalizeCweIds(parseJsonArrayField(row.cwe_ids, row.cwe_ids_json));
   const affectedVersions = parseJsonArrayField(row.affected_versions, row.affected_versions_json);
   const fixedVersions = parseJsonArrayField(row.fixed_versions, row.fixed_versions_json);
   const references = parseJsonArrayField(row.references, row.references_json);
@@ -424,6 +455,8 @@ export function mapApiRecord(row, extras = {}) {
     affected_versions: affectedVersions,
     fixed_versions: fixedVersions,
     references,
+    patch_url: row.patch_url ?? null,
+    epss_score: row.epss_score ?? null,
     is_exploited_in_wild: row.is_exploited_in_wild,
     kev_date_added: row.kev_date_added ?? null,
     published_at: row.published_at,

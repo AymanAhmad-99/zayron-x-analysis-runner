@@ -65,7 +65,8 @@ function tierDb(): Database {
     CREATE TABLE vulnerabilities (
       id TEXT PRIMARY KEY, cve_id TEXT NOT NULL,
       provenance_state TEXT, description TEXT, affected_vendor TEXT,
-      cvss_score REAL, cwe_ids_json TEXT, affected_versions_json TEXT,
+      cvss_score REAL, epss_score REAL, patch_url TEXT,
+      cwe_ids_json TEXT, affected_versions_json TEXT,
       fixed_versions_json TEXT, strategic_brief_json TEXT, references_json TEXT,
       is_exploited_in_wild INTEGER NOT NULL DEFAULT 0,
       has_poc INTEGER NOT NULL DEFAULT 0,
@@ -182,7 +183,12 @@ describe("PHASE 16D TechArticle JSON-LD", () => {
   test("the detail page never uses the ingest-touch updated_at as dateModified", () => {
     const page = readFileSync("apps/web/app/intelligence/vulnerabilities/[id]/page.tsx", "utf8");
     expect(page).not.toContain("dateModified: report.updated_at");
-    expect(page).toContain("dateModified: report.modified_at ?? report.published_at");
+    expect(page).not.toContain("advisory?.modified_at");
+    // PHASE 16D.3 — the report row's date, then the advisory's REAL modified
+    // date (no ingest-touch fallback), then the publish date.
+    expect(page).toContain("report.modified_at ??");
+    expect(page).toContain("advisory?.source_modified_at ??");
+    expect(page).toContain("report.published_at ??");
     expect(page).toContain("canonicalPath(id.toUpperCase())");
   });
 

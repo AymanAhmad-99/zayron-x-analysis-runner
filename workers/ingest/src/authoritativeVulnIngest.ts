@@ -20,6 +20,7 @@
  * sentinel.
  */
 import { canonicalCveRowId } from '@zayron/intelligence';
+import { normalizeCweIds } from '../../../packages/intelligence/src/vulnerability/classification';
 import { refreshVulnFlags } from './vulnFlags';
 
 export interface EnvLike {
@@ -563,7 +564,8 @@ export async function runAuthoritativeVulnIngest(
         JSON.stringify(record.fixed_versions),
         kevEntry ? kevEntry.dueDate : null,
         record.vuln_status,
-        JSON.stringify(record.cwe_ids),
+        // PHASE 16D.3 — persist the canonical `CWE-\d+` string contract.
+        JSON.stringify(normalizeCweIds(record.cwe_ids)),
         JSON.stringify(record.references),
         record.cvss_source_provider,
         record.cvss_source_type,

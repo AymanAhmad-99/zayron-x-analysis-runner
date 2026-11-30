@@ -80,6 +80,7 @@ UPDATE vulnerabilities SET
   index_tier = CASE
     -- PHASE 16D — strict Tier 1: verified, describable, vendored, and at least
     -- TWO independent authority signals. A bare KEV stub stays Tier 2.
+    -- PHASE 16D.3 — the generic CISA KEV catalog URL is NOT substantive.
     WHEN provenance_state = 'AUTHORITATIVE_VERIFIED'
       AND TRIM(COALESCE(description, '')) <> ''
       AND TRIM(COALESCE(affected_vendor, '')) <> ''
@@ -101,8 +102,28 @@ UPDATE vulnerabilities SET
                     WHERE m.entity_type = 'cve'
                       AND UPPER(m.entity_slug) = UPPER(vulnerabilities.cve_id)
                  ) THEN 1 ELSE 0 END)
+        + (CASE WHEN epss_score IS NOT NULL AND epss_score >= 0.7 THEN 1 ELSE 0 END)
+        -- instr(), never LIKE/GLOB: D1's SQLite rejects the LIKE form of this
+        -- correlated predicate with "LIKE or GLOB pattern too complex".
         + (CASE WHEN is_exploited_in_wild = 1
-                 AND COALESCE(TRIM(references_json), '', '[]') NOT IN ('', '[]') THEN 1 ELSE 0 END)
+                 AND (
+                   (substr(LOWER(TRIM(COALESCE(patch_url, ''))), 1, 4) = 'http'
+                    AND instr(LOWER(TRIM(patch_url)), 'cisa.gov/known-exploited-vulnerabilities-catalog') = 0)
+                   OR EXISTS (
+                     SELECT 1
+                       FROM json_each(CASE WHEN json_valid(references_json) THEN references_json ELSE '[]' END) AS ref
+                      WHERE substr(LOWER(COALESCE(
+                              NULLIF(TRIM(json_extract(ref.value, '$.url')), ''),
+                              TRIM(CAST(ref.value AS TEXT)),
+                              ''
+                            )), 1, 4) = 'http'
+                        AND instr(LOWER(COALESCE(
+                              NULLIF(TRIM(json_extract(ref.value, '$.url')), ''),
+                              TRIM(CAST(ref.value AS TEXT)),
+                              ''
+                            )), 'cisa.gov/known-exploited-vulnerabilities-catalog') = 0
+                   )
+                 ) THEN 1 ELSE 0 END)
       ) >= 2
     THEN 1 ELSE 2 END
 WHERE cve_id = ?1`;

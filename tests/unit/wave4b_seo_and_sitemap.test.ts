@@ -500,8 +500,12 @@ describe("Wave 4B — SSR single-fetch and route hygiene", () => {
   });
 
   test("the retired orphan relationships route is permanently gone (410) in middleware", () => {
+    // PHASE 16D.3 — the retirement table moved to a dependency-free module that
+    // the middleware consumes; the decision itself is unchanged.
+    const routes = readFileSync("apps/web/app/lib/legacyRoutes.ts", "utf8");
     const mw = readFileSync("apps/web/middleware.ts", "utf8");
-    expect(mw).toContain('"/intelligence/relationships"');
+    expect(routes).toContain('/intelligence/relationships');
+    expect(mw).toContain("isLegacyGonePath");
     expect(mw).toContain("410");
   });
 
@@ -537,9 +541,9 @@ describe("Wave 4B — clean launch navigation", () => {
   });
 
   test("retired placeholder routes are permanently purged (410) in middleware", () => {
-    const mw = readFileSync("apps/web/middleware.ts", "utf8");
-    expect(mw).toContain('"/research"');
-    expect(mw).toContain('"/intelligence/graph"');
+    const routes = readFileSync("apps/web/app/lib/legacyRoutes.ts", "utf8");
+    expect(routes).toContain('"/research"');
+    expect(routes).toContain('"/intelligence/graph"');
   });
 
   test("PHASE 9B — the newsroom is indexable and canonical", () => {

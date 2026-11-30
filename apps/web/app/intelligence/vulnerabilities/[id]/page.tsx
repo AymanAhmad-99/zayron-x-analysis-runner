@@ -185,7 +185,14 @@ export default async function VulnerabilityDetailPage({ params }: Props) {
           // Real SOURCE timestamps only. `updated_at` is a daily ingest touch and
           // is deliberately never used as the modified date.
           datePublished: report.published_at ?? null,
-          dateModified: report.modified_at ?? report.published_at ?? null,
+          // PHASE 16D.3 — a dossier-less CVE has no report row, so fall back to
+          // the advisory's REAL stored last-modified date before the publish
+          // date; never to the daily ingest touch.
+          dateModified:
+            report.modified_at ??
+            advisory?.source_modified_at ??
+            report.published_at ??
+            null,
           about,
           mentions,
           breadcrumbs: [

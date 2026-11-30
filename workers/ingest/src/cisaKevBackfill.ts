@@ -61,6 +61,19 @@ const URL_PATTERN = /^https?:\/\/\S+$/i;
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * PHASE 16D.3 — `published_at` is always strict ISO-8601 UTC.
+ *
+ * The catalog only publishes `dateAdded` as `YYYY-MM-DD`. Binding that raw
+ * string created non-ISO timestamps (`"2026-11-25"`) that broke JSON-LD
+ * `datePublished` and the golden benchmark's date gate.
+ */
+export function kevPublishedAtIso(dateAdded: string | null): string | null {
+  const token = typeof dateAdded === 'string' ? dateAdded.trim() : '';
+  if (!DATE.test(token)) return null;
+  return `${token}T00:00:00Z`;
+}
+
 function text(value: unknown, max: number): string | null {
   const out = typeof value === 'string' ? value.trim() : '';
   return out ? out.slice(0, max) : null;
@@ -122,6 +135,15 @@ export const KEV_UPSERT_SQL = `
       ELSE vulnerabilities.severity END,
     kev_due_date = COALESCE(excluded.kev_due_date, vulnerabilities.kev_due_date),
     kev_date_added = COALESCE(excluded.kev_date_added, vulnerabilities.kev_date_added),
+    -- PHASE 16D.3 — never overwrite an existing valid ISO-8601 published_at
+    -- (NVD/CVE.org truth) with the catalog's date-only dateAdded; only
+    -- backfill when the stored value is NULL, empty or non-ISO.
+    published_at = CASE
+      WHEN vulnerabilities.published_at IS NULL
+        OR TRIM(vulnerabilities.published_at) = ''
+        OR vulnerabilities.published_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'
+      THEN COALESCE(excluded.published_at, vulnerabilities.published_at)
+      ELSE vulnerabilities.published_at END,
     known_ransomware_campaign_use = COALESCE(excluded.known_ransomware_campaign_use, vulnerabilities.known_ransomware_campaign_use),
     -- The KEV catalog is authoritative for its own mitigation guidance; never
     -- drop it on the floor while the row still has no references.
@@ -150,6 +172,9 @@ export const KEV_UPSERT_SQL = `
      OR (NULLIF(vulnerabilities.affected_product, '') IS NULL AND excluded.affected_product IS NOT NULL)
      OR (NULLIF(vulnerabilities.description, '') IS NULL AND excluded.description IS NOT NULL)
      OR COALESCE(vulnerabilities.provenance_state, '') IN ('', 'UNVERIFIED')
+     OR vulnerabilities.published_at IS NULL
+     OR TRIM(COALESCE(vulnerabilities.published_at, '')) = ''
+     OR vulnerabilities.published_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'
      OR vulnerabilities.provenance_source IS NULL`;
 
 /** KEV facts as references: the notes URL plus its own required action. */
@@ -250,7 +275,7 @@ export async function runCisaKevBackfill(
       entry.description,
       entry.vendor,
       entry.product,
-      entry.dateAdded,
+      kevPublishedAtIso(entry.dateAdded),
       entry.dueDate,
       entry.dateAdded,
       entry.ransomware,

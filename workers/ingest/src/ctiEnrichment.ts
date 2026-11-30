@@ -25,6 +25,7 @@
  *   - Bounded: two subrequests per CVE, hard timeout, and no retries.
  */
 
+import { normalizeCweIds } from '../../../packages/intelligence/src/vulnerability/classification';
 import { refreshVulnFlags } from './vulnFlags';
 
 export interface CveReferenceRecord {
@@ -558,7 +559,15 @@ UPDATE vulnerabilities SET
   severity = CASE WHEN COALESCE(?, '') <> '' THEN ? ELSE severity END,
   epss_score = COALESCE(?, epss_score),
   epss_percentile = COALESCE(?, epss_percentile),
-  published_at = COALESCE(published_at, ?),
+  published_at = CASE
+    -- PHASE 16D.3 — an authoritative NVD/CVE.org published timestamp always
+    -- upgrades a NULL, empty, malformed or KEV midnight-fallback value.
+    WHEN vulnerabilities.published_at IS NULL
+      OR TRIM(vulnerabilities.published_at) = ''
+      OR vulnerabilities.published_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'
+      OR (vulnerabilities.published_at GLOB '*T00:00:00Z' AND ? IS NOT NULL)
+    THEN COALESCE(?, vulnerabilities.published_at)
+    ELSE vulnerabilities.published_at END,
   in_the_wild_exploitation = CASE WHEN COALESCE(is_exploited_in_wild, 0) = 1 THEN 'CONFIRMED' ELSE COALESCE(in_the_wild_exploitation, 'UNKNOWN') END,
   modified_at = COALESCE(?, modified_at),
   last_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
@@ -683,7 +692,7 @@ export async function enrichOneCve(
   try {
     const affected = JSON.stringify(patch.affected_versions || []);
     const fixed = JSON.stringify(patch.fixed_versions || []);
-    const cwe = JSON.stringify(patch.cwe_ids || []);
+    const cwe = JSON.stringify(normalizeCweIds(patch.cwe_ids || []));
     const refs = JSON.stringify(patch.references || []);
     const pocRefs = JSON.stringify(patch.poc_references || []);
     const ssvc = patch.ssvc ? JSON.stringify(patch.ssvc) : null;
@@ -705,6 +714,7 @@ export async function enrichOneCve(
       patch.cvss_severity ?? null,
       patch.epss_score ?? null,
       patch.epss_percentile ?? null,
+      patch.published_at ?? null,
       patch.published_at ?? null,
       patch.modified_at ?? null,
       cveId,

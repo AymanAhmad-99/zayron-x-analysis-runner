@@ -4,6 +4,12 @@ import {
   PRIVATE_HTML_CACHE_CONTROL,
   vulnerabilityHtmlCacheControl,
 } from "./app/lib/ssrCachePolicy";
+import {
+  isLegacyGonePath,
+  LEGACY_GONE_HEADERS,
+  legacyRedirectPath,
+  normalizePath,
+} from "./app/lib/legacyRoutes";
 
 /**
  * Canonical host enforcement (SEO).
@@ -28,34 +34,6 @@ const PAGINATED_HUB_PATHS = new Set([
   "/intelligence/vendors",
   "/intelligence/techniques",
 ]);
-
-/**
- * Phase 6 + Phase 12 — permanent path consolidation.
- *
- * Institutional documents moved to canonical top-level routes, legacy actor/trust
- * aliases consolidated onto canonical routes, and single-segment malware report
- * aliases permanently redirect to `/malware/intelligence/reports/:id`.
- */
-const PATH_REDIRECTS: Record<string, string> = {
-  "/ai-policy": "/methodology",
-  "/legal/ai": "/methodology",
-  "/legal/privacy": "/privacy",
-  "/legal/cookies": "/cookies",
-  "/legal/security": "/security",
-  "/legal/vulnerability-disclosure": "/security",
-  "/legal/terms": "/legal",
-  "/company/about": "/about",
-  "/company/trust": "/security",
-  "/intelligence/actors": "/intelligence/threat-actors",
-  // `/malware` is the institutional entry point for malware dossiers; the dossier
-  // library itself lives under the intelligence tree.
-  "/malware": "/intelligence/malware",
-};
-
-function normalizePath(pathname: string): string {
-  if (pathname.length > 1 && pathname.endsWith("/")) return pathname.replace(/\/+$/, "");
-  return pathname;
-}
 
 /**
  * Baseline enterprise response headers.
@@ -180,43 +158,12 @@ function withPageCache(
 
 function legacyGoneResponse(request: NextRequest): NextResponse {
   const isHead = request.method.toUpperCase() === "HEAD";
-  const response = new NextResponse(
-    isHead ? null : "This legacy ZAYRON-X intelligence path has been permanently retired.",
-    {
-      status: 410,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "X-Robots-Tag": "noindex, nofollow",
-        "Cache-Control": "public, max-age=86400",
-      },
-    },
+  return harden(
+    new NextResponse(
+      isHead ? null : "This legacy ZAYRON-X intelligence path has been permanently retired.",
+      { status: 410, headers: LEGACY_GONE_HEADERS },
+    ),
   );
-  return harden(response);
-}
-
-function legacyRedirectPath(pathname: string): string | null {
-  const normalized = normalizePath(pathname);
-  const direct = PATH_REDIRECTS[normalized] ?? PATH_REDIRECTS[normalized.toLowerCase()];
-  if (direct) return direct;
-  if (normalized === "/actors") return "/intelligence/threat-actors";
-  if (normalized.startsWith("/actors/")) {
-    return `/intelligence/threat-actors${normalized.slice("/actors".length)}`;
-  }
-  if (normalized.startsWith("/intelligence/actors/")) {
-    return `/intelligence/threat-actors${normalized.slice("/intelligence/actors".length)}`;
-  }
-  if (normalized === "/vulnerabilities") return "/intelligence/vulnerabilities";
-  if (normalized.startsWith("/vulnerabilities/")) {
-    return `/intelligence/vulnerabilities${normalized.slice("/vulnerabilities".length)}`;
-  }
-  if (normalized.startsWith("/intelligence/malware/")) {
-    const rest = normalized.slice("/intelligence/malware/".length);
-    const firstSeg = rest.split("/")[0]?.toLowerCase() ?? "";
-    if (firstSeg && firstSeg !== "advisories" && firstSeg !== "families") {
-      return `/malware/intelligence/reports/${rest}`;
-    }
-  }
-  return null;
 }
 
 function canonicalCvePath(pathname: string): string {
@@ -232,18 +179,8 @@ export function middleware(request: NextRequest): NextResponse {
   const normalized = normalizePath(url.pathname);
   const lowerPath = normalized.toLowerCase();
 
-  // Purge 3,332 retired /threats/* event URLs, dead /intelligence/intel_* URLs, and Kill List zombies.
-  if (
-    lowerPath === "/threats" ||
-    lowerPath.startsWith("/threats/") ||
-    lowerPath.startsWith("/intelligence/intel_") ||
-    lowerPath === "/research" ||
-    lowerPath.startsWith("/research/") ||
-    lowerPath === "/intelligence/graph" ||
-    lowerPath.startsWith("/intelligence/graph/") ||
-    lowerPath === "/intelligence/relationships" ||
-    lowerPath.startsWith("/intelligence/relationships/")
-  ) {
+  // Purge retired /threats/* event URLs, dead /intelligence/intel_* URLs, and Kill List zombies.
+  if (isLegacyGonePath(url.pathname)) {
     return legacyGoneResponse(request);
   }
 

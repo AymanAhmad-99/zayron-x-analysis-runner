@@ -266,10 +266,19 @@ export function buildNewsSitemap(entries: NewsSitemapEntry[], siteUrl: string): 
     .filter((entry) => entry.loc.startsWith(siteUrl) && entry.title.trim() !== "")
     .map((entry) => {
       const publication = `<news:publication><news:name>ZAYRON-X</news:name><news:language>en</news:language></news:publication>`;
-      return `  <url>\n    <loc>${escapeXml(entry.loc)}</loc>\n    <news:news>\n      ${publication}\n      <news:publication_date>${escapeXml(entry.publishedAt)}</news:publication_date>\n      <news:title>${escapeXml(entry.title)}</news:title>\n    </news:news>\n  </url>`;
+      // PHASE 16D.3 — every <url> carries a real ISO <lastmod>, matching
+      // `vulnerabilities-1.xml` and `malware-1.xml`, so the crawl-budget signal
+      // is identical across shards.
+      const lastmod = isoOrNull(entry.publishedAt);
+      return `  <url>\n    <loc>${escapeXml(entry.loc)}</loc>\n    <lastmod>${escapeXml(lastmod ?? entry.publishedAt)}</lastmod>\n    <news:news>\n      ${publication}\n      <news:publication_date>${escapeXml(entry.publishedAt)}</news:publication_date>\n      <news:title>${escapeXml(entry.title)}</news:title>\n    </news:news>\n  </url>`;
     })
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">\n${items}\n</urlset>\n`;
+}
+
+function isoOrNull(value: string): string | null {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
 /** 48h window, newest first, capped by the caller's crawl budget. */
