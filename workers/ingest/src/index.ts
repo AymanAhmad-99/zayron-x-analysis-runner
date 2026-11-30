@@ -32,7 +32,13 @@ import { filterSaneHashes } from './hashSanity';
 import { runAuthoritativeVulnIngest } from './authoritativeVulnIngest';
 import { runCtiEnrichmentPass, selectCvesMissingCvss } from './ctiEnrichment';
 import { authoritativeCronEnabled, runAuthoritativePulse } from './authoritativePulse';
-import { runStrategicPass, isStrategicAnalystSlot, STRATEGIC_ISOLATED_BATCH } from './strategicCveAnalysis';
+import {
+  runStrategicPass,
+  isStrategicAnalystSlot,
+  isStrategicAnalystTrigger,
+  recordIsolatedStrategicFailure,
+  STRATEGIC_ISOLATED_BATCH,
+} from './strategicCveAnalysis';
 import { runTelegramDispatchPass } from './telegramDispatch';
 // PHASE 7D — the 10-slot business-hours wire owns the scheduled Telegram tick.
 import { runTelegramWireSlot } from './telegramWireSlot';
@@ -359,21 +365,25 @@ async function handleVulnEnrichBatch(
 }
 
 const ingestHandlers = {
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    // ── PHASE 17.05 — ISOLATED STRATEGIC ANALYST ──────────────────────────
-    // The brief engine owns the `:50` tick of every second hour. This invocation
-    // makes NO feed fetches, so its subrequest budget belongs entirely to the AI
-    // calls (the previous in-pulse placement failed 750 consecutive times with
-    // `Too many subrequests by single Worker invocation`).
-    if (isStrategicAnalystSlot(new Date())) {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    // ── PHASE 17.05 / 17.06 — ISOLATED STRATEGIC ANALYST ──────────────────
+    // The brief engine owns the `50 */2 * * *` cron tick. Match by explicit
+    // `controller.cron` / `scheduledTime` OR wall-clock `:50` slot so cron
+    // delivery jitter never skips execution, and execute in-worker via `env.AI`
+    // so deploy-time updates take effect immediately without feed subrequests.
+    if (isStrategicAnalystTrigger(controller) || isStrategicAnalystSlot(new Date())) {
       if (!authoritativeCronEnabled(env)) {
         console.log(JSON.stringify({ type: 'STRATEGIC_ANALYST_DISABLED', reason: 'FLAG_ABSENT' }));
         return;
       }
       try {
-        const strategic = await runStrategicPass(env as any, { limit: STRATEGIC_ISOLATED_BATCH });
+        const strategic = await runStrategicPass(env as any, {
+          limit: STRATEGIC_ISOLATED_BATCH,
+          inWorker: true,
+        });
         console.log(JSON.stringify({ type: 'STRATEGIC_ANALYST_ISOLATED', ...strategic }));
       } catch (error) {
+        await recordIsolatedStrategicFailure(env as any, error);
         console.error(JSON.stringify({
           type: 'STRATEGIC_ANALYST_ISOLATED_FAILED',
           error: String((error as Error)?.message || error).slice(0, 300),
@@ -428,7 +438,7 @@ const ingestHandlers = {
       // cadence; the extra :20/:40 ticks exist only for the wire and the IOC
       // pass, so a Free-plan invocation never pays for two heavy passes.
       if (isAuthoritativePulseTick(new Date())) try {
-        const pulse = await runAuthoritativePulse(env as any, { trigger: _controller?.cron || 'scheduled' });
+        const pulse = await runAuthoritativePulse(env as any, { trigger: controller?.cron || 'scheduled' });
         console.log(JSON.stringify({ type: 'AUTHORITATIVE_CVE_PULSE', ...pulse }));
       } catch (error) {
         console.error(JSON.stringify({

@@ -10,6 +10,9 @@
  * `MISSING_CREDENTIAL` skip, and the deterministic advisories are unaffected.
  */
 import {
+  CLOUDFLARE_STRATEGIC_MODEL,
+  hasStrategicProvider,
+  recordStrategicRun,
   runStrategicCveAnalysis as runInWorker,
   type StrategicEnv,
   type StrategicSummary,
@@ -19,25 +22,42 @@ export {
   STRATEGIC_WORKFLOW,
   STRATEGIC_SELECTION_SQL,
   GEMINI_STRATEGIC_MODEL,
+  CLOUDFLARE_STRATEGIC_MODEL,
   countStrategicRunsToday,
+  recordStrategicRun,
   runStrategicCveAnalysis,
 } from '../../../packages/intelligence/src/vulnerability/strategicRunner';
 export type { StrategicEnv, StrategicSummary } from '../../../packages/intelligence/src/vulnerability/strategicRunner';
 
 /**
- * PHASE 17.05 — dedicated strategic-analyst invocation.
+ * PHASE 17.05 / 17.06 — dedicated strategic-analyst invocation.
  *
- * The brief engine used to run at the tail of the NVD/KEV/EPSS pulse, whose
- * feed fetches had already consumed the invocation's subrequest budget: 750
- * consecutive `Too many subrequests by single Worker invocation` failures. The
- * analyst now owns the `:50` tick (see the ingest cron), so its invocation makes
- * NOTHING but a bounded batch of AI calls.
+ * The analyst owns the `"50 *\/2 * * *"` cron trigger and runs a small batch
+ * directly inside the cron invocation (`STRATEGIC_ISOLATED_BATCH = 3`) so even
+ * worst-case fallback + repair retries remain well below Worker subrequest limits.
  */
-export const STRATEGIC_ISOLATED_BATCH = 5;
+export const STRATEGIC_ANALYST_CRON = '50 */2 * * *';
+export const STRATEGIC_ISOLATED_BATCH = 3;
 
 /** `:50` of every second hour — used by no other pass. */
 export function isStrategicAnalystSlot(when: Date = new Date()): boolean {
   return when.getUTCMinutes() === 50 && when.getUTCHours() % 2 === 0;
+}
+
+/**
+ * Match the isolated AI analyst trigger reliably via `controller.cron` OR
+ * `controller.scheduledTime` OR wall-clock `:50` slot so cron delivery jitter
+ * never causes the pass to fall through silently.
+ */
+export function isStrategicAnalystTrigger(
+  controller?: { cron?: string; scheduledTime?: number } | null,
+  now: Date = new Date(),
+): boolean {
+  if (controller?.cron === STRATEGIC_ANALYST_CRON) return true;
+  if (typeof controller?.scheduledTime === 'number' && Number.isFinite(controller.scheduledTime)) {
+    if (isStrategicAnalystSlot(new Date(controller.scheduledTime))) return true;
+  }
+  return isStrategicAnalystSlot(now);
 }
 
 export interface StrategicDispatcherEnv extends StrategicEnv {
@@ -45,11 +65,17 @@ export interface StrategicDispatcherEnv extends StrategicEnv {
   STRATEGIC_ANALYST?: { analyze(input: { limit?: number; cveIds?: string[] }): Promise<StrategicSummary> };
 }
 
-/** Prefer the credential-owning worker; fall back to the in-worker engine. */
+/**
+ * Prefer in-worker execution when explicitly requested for the isolated cron
+ * (and `env.AI` / fallback provider is present locally); otherwise use RPC first.
+ */
 export async function runStrategicPass(
   env: StrategicDispatcherEnv,
-  options: { limit?: number; fetchFn?: typeof fetch; cveIds?: string[] } = {},
+  options: { limit?: number; fetchFn?: typeof fetch; cveIds?: string[]; inWorker?: boolean } = {},
 ): Promise<StrategicSummary> {
+  if (options.inWorker && hasStrategicProvider(env)) {
+    return runInWorker(env, options);
+  }
   if (env.STRATEGIC_ANALYST && typeof env.STRATEGIC_ANALYST.analyze === 'function') {
     try {
       return await env.STRATEGIC_ANALYST.analyze({ limit: options.limit, cveIds: options.cveIds });
@@ -62,4 +88,13 @@ export async function runStrategicPass(
     }
   }
   return runInWorker(env, options);
+}
+
+/** Fail-closed audit logger if an isolated scheduled invocation throws uncaught. */
+export async function recordIsolatedStrategicFailure(
+  env: StrategicEnv,
+  error: unknown,
+): Promise<void> {
+  const code = `ISOLATED_CRON_EXCEPTION:${String((error as Error)?.message || error).slice(0, 180)}`;
+  await recordStrategicRun(env, 'BATCH', CLOUDFLARE_STRATEGIC_MODEL, 0, 'FAILED', code);
 }
