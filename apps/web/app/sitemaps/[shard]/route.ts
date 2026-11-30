@@ -89,9 +89,15 @@ export async function GET(
         return { status: 503, body: "Sitemap feed temporarily unavailable" };
       }
 
-      const familyEntries = (families.data ?? []).map((entry) => ({ loc: `${site}${familyHubPath(entry.slug)}` }));
+      // PHASE 17.05 — a real ISO <lastmod> wherever the catalog holds one.
+      const familyEntries = (families.data ?? []).map((entry) => ({
+        loc: `${site}${familyHubPath(entry.slug)}`,
+        lastmod: entry.last_seen ?? null,
+      }));
       const actorEntries = (actors.data?.items ?? [])
         .filter((actor) => (actor.linked_cve_count ?? actor.documented_cves?.length ?? 0) >= 1 || (actor.live_c2_count ?? 0) >= 1)
+        // PHASE 11 — actor hub entries stay undated on purpose: actors are
+        // curated profiles, not a freshness signal.
         .map((actor) => ({
           loc: `${site}/intelligence/threat-actors/${encodeURIComponent(actor.slug)}`,
         }));
@@ -107,7 +113,10 @@ export async function GET(
           priority: "0.7",
           changefreq: "weekly",
         }));
-      const newsEntries = (newsIndex.data?.items ?? []).map((briefing) => ({
+      const newsEntries = (newsIndex.data?.items ?? [])
+        // PHASE 17.05 — only briefings that link to a catalogued entity are indexable.
+        .filter((briefing) => (briefing.catalogued_entities ?? 0) > 0)
+        .map((briefing) => ({
         loc: `${site}/news/${encodeURIComponent(briefing.slug)}`,
         lastmod: briefing.published_at ?? null,
         priority: "0.9",

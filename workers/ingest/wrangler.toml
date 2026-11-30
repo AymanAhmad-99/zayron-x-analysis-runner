@@ -267,7 +267,7 @@ crons = []
 # Free-Tier Survival Mode (every 4h); restore */10 or */30 after a Workers Paid
 # upgrade. Under LEGACY_FREEZE=true this fires ONLY the authoritative pulse.
 [triggers]
-crons = ["0,20,40 * * * *"]
+crons = ["0,20,40 * * * *", "50 */2 * * *"]
 
 # ZX-28: Workers Logs / traces for queue and cron invocations. CPU limits are
 # deliberately untouched: a cap would throttle AI/ingest workloads.

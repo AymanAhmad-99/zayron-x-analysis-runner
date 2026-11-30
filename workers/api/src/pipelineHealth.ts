@@ -75,6 +75,43 @@ export async function buildPipelineHealthPayload(
     },
   };
 
+  // PHASE 17.05 — real strategic-analyst health (never the old bare `UNKNOWN`).
+  // Read OUTSIDE `read()`: a database without an `ai_runs` ledger must not turn
+  // the whole pipeline payload into `DEGRADED_TELEMETRY`.
+  type AiRow = {
+    last_success_at: string | null;
+    last_error_at: string | null;
+    last_error_code: string | null;
+    successes_24h: number | null;
+    failures_24h: number | null;
+    briefs_covered_kev: number | null;
+  };
+  let aiRow: AiRow | null = null;
+  try {
+    aiRow = await env.DB.prepare(
+    `SELECT
+       (SELECT MAX(created_at) FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status = 'SUCCEEDED') AS last_success_at,
+       (SELECT MAX(created_at) FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status = 'FAILED') AS last_error_at,
+       (SELECT error_code FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status = 'FAILED' ORDER BY created_at DESC LIMIT 1) AS last_error_code,
+       (SELECT COUNT(*) FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status = 'SUCCEEDED' AND created_at >= datetime('now', '-1 day')) AS successes_24h,
+       (SELECT COUNT(*) FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status <> 'SUCCEEDED' AND created_at >= datetime('now', '-1 day')) AS failures_24h,
+       (SELECT COUNT(*) FROM vulnerabilities WHERE is_exploited_in_wild = 1 AND COALESCE(strategic_brief_json, '') <> '') AS briefs_covered_kev`,
+    ).first<AiRow>();
+  } catch {
+    aiRow = null;
+  }
+  const aiSuccesses = Number(aiRow?.successes_24h ?? 0) || 0;
+  const aiFailures = Number(aiRow?.failures_24h ?? 0) || 0;
+  const aiLastSuccessMs = aiRow?.last_success_at ? Date.parse(aiRow.last_success_at.replace(' ', 'T')) : NaN;
+  const aiStale = !Number.isFinite(aiLastSuccessMs) || nowMs - aiLastSuccessMs > 24 * 60 * 60 * 1000;
+  const aiProviderState = !aiRow
+    ? 'UNKNOWN'
+    : aiFailures >= 3 && (aiStale || String(aiRow.last_error_at ?? '') > String(aiRow.last_success_at ?? ''))
+      ? 'FAILING'
+      : aiFailures > 0 || aiStale
+        ? 'DEGRADED'
+        : 'HEALTHY';
+
   const [qualityRow, kevRow, enrichmentRow, tierRow] = await Promise.all([
     read<{ authoritative_total: number | null; latest_real_modified_at: string | null }>(
       'quality_totals',
@@ -154,6 +191,16 @@ export async function buildPipelineHealthPayload(
       last_verified_at: newest,
       generated_at: new Date(nowMs).toISOString(),
       ...stages,
+      ai_strategic: {
+        state: aiProviderState,
+        last_success_at: aiRow?.last_success_at ?? null,
+        last_error_at: aiRow?.last_error_at ?? null,
+        last_error_code: aiRow?.last_error_code ?? null,
+        successes_24h: aiSuccesses,
+        failures_24h: aiFailures,
+        briefs_covered_kev: Number(aiRow?.briefs_covered_kev ?? 0) || 0,
+      },
+      ai_provider_state: aiProviderState,
       quality,
     },
   };

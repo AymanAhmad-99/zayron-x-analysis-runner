@@ -64,11 +64,20 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     image,
     type: "article",
   });
+  // PHASE 17.05 — thin RSS filler that links to no catalogued CVE, actor or
+  // malware family is `noindex, follow`: Google's crawl budget belongs to the
+  // authoritative Tier-1 CVEs and real intelligence briefings.
+  const cataloguedLinks = (article.mentions ?? []).filter(
+    (mention) =>
+      Number(mention.in_catalog) === 1 &&
+      Boolean(mention.href) &&
+      ["cve", "actor", "malware_family", "campaign", "malware_advisory"].includes(mention.entity_type),
+  );
   return {
     title: `${article.title} — Newsroom`,
     description,
     alternates: { canonical },
-    robots: resolvePageRobots({ preview: isPreviewDeployment(), indexable: true }),
+    robots: resolvePageRobots({ preview: isPreviewDeployment(), indexable: cataloguedLinks.length > 0 }),
     openGraph: { ...openGraph, publishedTime: article.published_at, section: article.category },
     twitter: { card: "summary_large_image", title: article.title, description, images: [image] },
   };

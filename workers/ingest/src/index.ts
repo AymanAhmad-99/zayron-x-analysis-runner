@@ -32,7 +32,7 @@ import { filterSaneHashes } from './hashSanity';
 import { runAuthoritativeVulnIngest } from './authoritativeVulnIngest';
 import { runCtiEnrichmentPass, selectCvesMissingCvss } from './ctiEnrichment';
 import { authoritativeCronEnabled, runAuthoritativePulse } from './authoritativePulse';
-import { runStrategicPass } from './strategicCveAnalysis';
+import { runStrategicPass, isStrategicAnalystSlot, STRATEGIC_ISOLATED_BATCH } from './strategicCveAnalysis';
 import { runTelegramDispatchPass } from './telegramDispatch';
 // PHASE 7D — the 10-slot business-hours wire owns the scheduled Telegram tick.
 import { runTelegramWireSlot } from './telegramWireSlot';
@@ -360,6 +360,28 @@ async function handleVulnEnrichBatch(
 
 const ingestHandlers = {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    // ── PHASE 17.05 — ISOLATED STRATEGIC ANALYST ──────────────────────────
+    // The brief engine owns the `:50` tick of every second hour. This invocation
+    // makes NO feed fetches, so its subrequest budget belongs entirely to the AI
+    // calls (the previous in-pulse placement failed 750 consecutive times with
+    // `Too many subrequests by single Worker invocation`).
+    if (isStrategicAnalystSlot(new Date())) {
+      if (!authoritativeCronEnabled(env)) {
+        console.log(JSON.stringify({ type: 'STRATEGIC_ANALYST_DISABLED', reason: 'FLAG_ABSENT' }));
+        return;
+      }
+      try {
+        const strategic = await runStrategicPass(env as any, { limit: STRATEGIC_ISOLATED_BATCH });
+        console.log(JSON.stringify({ type: 'STRATEGIC_ANALYST_ISOLATED', ...strategic }));
+      } catch (error) {
+        console.error(JSON.stringify({
+          type: 'STRATEGIC_ANALYST_ISOLATED_FAILED',
+          error: String((error as Error)?.message || error).slice(0, 300),
+        }));
+      }
+      return;
+    }
+
     // ── Phase 4A: SELECTIVE UNFREEZE ─────────────────────────────────────────
     // The freeze stays authoritative for the LEGACY surface. It no longer also
     // disables authoritative facts: with AUTHORITATIVE_CVE_CRON_ENABLED="true"

@@ -201,14 +201,30 @@ export function normalizeTitle(value: string): string {
     .trim();
 }
 
-export function slugify(value: string, max = 70): string {
+/**
+ * PHASE 17.05 — RSS titles arrive with raw URLs and non-breaking spaces.
+ * A published headline must never carry `https://…` or `\u00a0`.
+ */
+export function cleanNewsTitle(value: string): string {
   return String(value ?? "")
+    .replace(/\u00a0/g, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function slugify(value: string, max = 70): string {
+  const normalized = String(value ?? "")
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, max)
-    .replace(/-+$/g, "");
+    .replace(/^-+|-+$/g, "");
+  if (normalized.length <= max) return normalized;
+  // PHASE 17.05 — cut on a WORD boundary, never mid-word (`…-security-flaw-`).
+  const clipped = normalized.slice(0, max);
+  const boundary = clipped.lastIndexOf("-");
+  const safe = boundary > 0 ? clipped.slice(0, boundary) : clipped;
+  return safe.replace(/-+$/g, "");
 }
 
 export async function sha256Hex(value: string): Promise<string> {
@@ -810,7 +826,9 @@ export async function runNewsIngestPass(
 
     const fingerprint = entry.fingerprint;
     const id = `news_${fingerprint.slice(0, 16)}`;
-    let slug = slugify(entry.item.title, 70);
+    // PHASE 17.05 — strip embedded URLs / \xa0 before the title and slug are stored.
+    const cleanTitle = cleanNewsTitle(entry.item.title) || entry.item.title;
+    let slug = slugify(cleanTitle, 70);
     if (!slug) slug = `briefing-${fingerprint.slice(0, 8)}`;
     const slugTaken = await queryAll(env.DB, `SELECT fingerprint FROM news_articles WHERE slug = ?`, [slug]);
     if (slugTaken.length > 0 && String(rowValue(slugTaken[0], "fingerprint")) !== fingerprint) {
@@ -828,7 +846,7 @@ export async function runNewsIngestPass(
         id,
         slug,
         fingerprint,
-        entry.item.title,
+        cleanTitle,
         briefing.verdict,
         briefing.summary,
         JSON.stringify(briefing.sections),

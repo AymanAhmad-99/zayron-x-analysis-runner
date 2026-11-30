@@ -85,7 +85,13 @@ export function legacyRedirectPath(pathname: string): string | null {
     const rest = normalized.slice("/intelligence/malware/".length);
     const firstSeg = rest.split("/")[0]?.toLowerCase() ?? "";
     if (firstSeg && firstSeg !== "advisories" && firstSeg !== "families") {
-      return `/malware/intelligence/reports/${rest}`;
+      // PHASE 17.05 — only a REAL report id belongs on the canonical report
+      // route. A malware FAMILY slug (`medusa`) used to be redirected there and
+      // died `301 → 404`; it now lands on the family hub.
+      const isReportId = /^(mir_|rep_|report_|mal_)/.test(firstSeg) || /^mal-\d/.test(firstSeg);
+      return isReportId
+        ? `/malware/intelligence/reports/${rest}`
+        : `/intelligence/malware/families/${rest}`;
     }
   }
   return null;

@@ -405,7 +405,7 @@ describe("Phase 7D wiring", () => {
     const index = read("workers/ingest/src/index.ts");
     expect(index).toContain("runTelegramWireSlot(env as any, { when: new Date() })");
     expect(index).toContain("isAuthoritativePulseTick");
-    expect(read("workers/ingest/wrangler.toml")).toContain('crons = ["0,20,40 * * * *"]');
+    expect(read("workers/ingest/wrangler.toml")).toContain('crons = ["0,20,40 * * * *", "50 */2 * * *"]');
     expect(read("workers/ingest/wrangler.toml")).toContain('TELEGRAM_MAX_DAILY_DISPATCHES = "10"');
   });
 

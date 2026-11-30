@@ -1422,7 +1422,61 @@ const worker = {
           }
         }
 
-        const aiProviderState: string = providerRow?.availability ?? 'UNKNOWN';
+        // PHASE 17.05 — `ai_provider_state` was a misleading `UNKNOWN` while the
+        // strategic analyst had failed 750 times. It is now derived from the real
+        // `ai_runs` ledger: last success, last failure, 24h counts and how many
+        // KEV rows actually carry a current brief.
+        const aiStrategic = {
+          state: 'UNKNOWN' as 'HEALTHY' | 'DEGRADED' | 'FAILING' | 'UNKNOWN',
+          last_success_at: null as string | null,
+          last_error_at: null as string | null,
+          last_error_code: null as string | null,
+          successes_24h: 0,
+          failures_24h: 0,
+          briefs_covered_kev: 0,
+        };
+        if (d1Reachable) {
+          try {
+            const [okRow, failRow, windowRow, kevRow] = await Promise.all([
+              env.DB.prepare(
+                "SELECT MAX(created_at) AS at FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status = 'SUCCEEDED'",
+              ).first<any>(),
+              env.DB.prepare(
+                "SELECT created_at, error_code FROM ai_runs WHERE workflow = 'ai_strategic_cve' AND status = 'FAILED' ORDER BY created_at DESC LIMIT 1",
+              ).first<any>(),
+              env.DB.prepare(
+                `SELECT SUM(CASE WHEN status = 'SUCCEEDED' THEN 1 ELSE 0 END) AS ok,
+                        SUM(CASE WHEN status <> 'SUCCEEDED' THEN 1 ELSE 0 END) AS failed
+                   FROM ai_runs
+                  WHERE workflow = 'ai_strategic_cve' AND created_at >= datetime('now', '-1 day')`,
+              ).first<any>(),
+              env.DB.prepare(
+                `SELECT COUNT(*) AS n FROM vulnerabilities
+                  WHERE is_exploited_in_wild = 1 AND COALESCE(strategic_brief_json, '') <> ''`,
+              ).first<any>(),
+            ]);
+            aiStrategic.last_success_at = okRow?.at ?? null;
+            aiStrategic.last_error_at = failRow?.created_at ?? null;
+            aiStrategic.last_error_code = failRow?.error_code ?? null;
+            aiStrategic.successes_24h = Number(windowRow?.ok ?? 0) || 0;
+            aiStrategic.failures_24h = Number(windowRow?.failed ?? 0) || 0;
+            aiStrategic.briefs_covered_kev = Number(kevRow?.n ?? 0) || 0;
+            const lastSuccessMs = aiStrategic.last_success_at ? Date.parse(aiStrategic.last_success_at.endsWith('Z') ? aiStrategic.last_success_at : `${aiStrategic.last_success_at.replace(' ', 'T')}Z`) : NaN;
+            const stale = !Number.isFinite(lastSuccessMs) || Date.now() - lastSuccessMs > 24 * 60 * 60 * 1000;
+            aiStrategic.state = aiStrategic.failures_24h >= 3 && (stale || (aiStrategic.last_error_at ?? '') > (aiStrategic.last_success_at ?? ''))
+              ? 'FAILING'
+              : aiStrategic.failures_24h > 0 || stale
+                ? 'DEGRADED'
+                : 'HEALTHY';
+          } catch (aiErr: any) {
+            aiStrategic.state = 'UNKNOWN';
+            console.warn('[HEALTH] ai_runs telemetry unreadable:', aiErr?.message);
+          }
+        }
+
+        const aiProviderState: string = aiStrategic.state !== 'UNKNOWN'
+          ? aiStrategic.state
+          : (providerRow?.availability ?? 'UNKNOWN');
         const vectorizeStatus = env.VECTORIZE ? 'AVAILABLE' : 'UNAVAILABLE';
         const database = d1Reachable ? 'CONNECTED' : 'DEGRADED';
 
@@ -1459,6 +1513,7 @@ const worker = {
           ai_provider_reason: providerRow?.reason ?? null,
           ai_provider_observed_at: providerRow?.observed_at ?? null,
           ai_provider_reset_at: providerRow?.reset_at ?? null,
+          ai_strategic: aiStrategic,
           timestamp: new Date().toISOString(),
         });
       }
@@ -6495,6 +6550,23 @@ const worker = {
           ).bind(slug, slug, slug).first();
 
           if (!actor) {
+            // PHASE 17.05 — the curated registry lives in `threat_actors` (185
+            // rows); the legacy `actors` table holds 9. A pivot such as `apt38`
+            // returned NOT_FOUND purely because only the legacy table was read.
+            const curated = await env.DB.prepare(
+              'SELECT * FROM threat_actors WHERE slug = ? OR id = ? OR LOWER(name) = ? LIMIT 1',
+            ).bind(slug, slug, slug).first().catch(() => null);
+            if (curated) {
+              return jsonResponse({
+                data: {
+                  ...(curated as Record<string, unknown>),
+                  campaigns: [],
+                  linked_events: [],
+                  related_iocs: [],
+                  registry: 'threat_actors',
+                },
+              });
+            }
             return errorResponse(`Threat actor ${slug} not found`, 404, 'NOT_FOUND');
           }
 

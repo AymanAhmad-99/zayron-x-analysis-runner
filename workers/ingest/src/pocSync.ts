@@ -58,6 +58,33 @@ export function newestPocFileNames(json: unknown, limit = POC_MAX_FILES): string
     .slice(0, Math.max(0, limit));
 }
 
+/**
+ * PHASE 17.05 — deterministic anti-spam gate for GitHub PoC discovery.
+ *
+ * A zero-star, description-less repository owned by a known auto-generated
+ * mirror farm is not a proof of concept: it inflates `has_poc` and gives the
+ * analyst a malware-trap link. Known farms are rejected outright; any other
+ * zero-star, zero-description repository is rejected as an empty mirror. A real
+ * PoC with zero stars but an actual description is still accepted.
+ */
+export const POC_SPAM_OWNERS: readonly string[] = ['googlesky', 'cveforge'];
+
+export function isSpamPocRepository(
+  fullName: string,
+  stars = 0,
+  description: string | null = null,
+): boolean {
+  const [owner, repo] = String(fullName || '').toLowerCase().split('/');
+  if (!owner || !repo || repo.trim() === '') return true;
+  if (POC_SPAM_OWNERS.includes(owner)) return true;
+  return Number(stars) === 0 && !String(description || '').trim();
+}
+
+/** Existing spam rows this filter would have rejected (operator cleanup). */
+export const POC_SPAM_CLEANUP_WHERE = `
+  lower(substr(repo_full_name, 1, instr(repo_full_name, '/') - 1)) IN ('googlesky', 'cveforge')
+  OR (stars = 0 AND COALESCE(TRIM(description), '') = '')`;
+
 export interface PocIndexEntry {
   fullName: string;
   htmlUrl: string;
@@ -83,13 +110,16 @@ export function parsePocIndex(json: unknown): PocIndexEntry[] {
     const description = typeof entry.description === 'string' && entry.description.trim()
       ? entry.description.trim().slice(0, 500)
       : null;
+    const normalizedStars = Number.isFinite(stars) && stars > 0 ? Math.floor(stars) : 0;
+    // PHASE 17.05 — never index a known mirror farm or an empty zero-star repo.
+    if (isSpamPocRepository(fullName, normalizedStars, description)) continue;
     const discoveredAt = typeof entry.created_at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(entry.created_at)
       ? entry.created_at
       : null;
     out.push({
       fullName,
       htmlUrl,
-      stars: Number.isFinite(stars) && stars > 0 ? Math.floor(stars) : 0,
+      stars: normalizedStars,
       description,
       discoveredAt,
     });

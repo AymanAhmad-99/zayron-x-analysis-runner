@@ -106,7 +106,7 @@ export interface IocStats {
 }
 
 export async function buildIocStats(db: D1Database): Promise<IocStats> {
-  const [typeRows, familyRows, malwareRows, edlRow, lastRow, pulseRow] = await Promise.all([
+  const [typeRows, familyRows, malwareRows, edlRow, lastRow] = await Promise.all([
     db
       .prepare(`SELECT type, COUNT(*) AS count FROM iocs WHERE status = 'ACTIVE' GROUP BY type ORDER BY count DESC`)
       .all<{ type: string; count: number }>(),
@@ -131,10 +131,21 @@ export async function buildIocStats(db: D1Database): Promise<IocStats> {
       .bind(EDL_MIN_CONFIDENCE)
       .first<{ count: number }>(),
     db.prepare(`SELECT MAX(updated_at) AS last_at FROM iocs`).first<{ last_at: string | null }>(),
-    db
+  ]).catch(() => [null, null, null, null, null] as any);
+
+  // PHASE 17.05 — the Radar pulse is read SEPARATELY. It used to share one
+  // `Promise.all(...).catch(() => nulls)`, so any single failing aggregate (or a
+  // missing `radar_pulses` table) silently blanked `latest_radar_pulse` and the
+  // workbench fell back to "PENDING — token not yet on ingest" while five real
+  // pulses were stored.
+  let pulseRow: { pulse_date: string; created_at: string | null } | null = null;
+  try {
+    pulseRow = await db
       .prepare(`SELECT pulse_date, created_at FROM radar_pulses ORDER BY pulse_date DESC LIMIT 1`)
-      .first<{ pulse_date: string; created_at: string }>(),
-  ]).catch(() => [null, null, null, null, null, null] as any);
+      .first<{ pulse_date: string; created_at: string }>();
+  } catch {
+    pulseRow = null;
+  }
 
   const activeByType: Record<string, number> = {};
   let activeTotal = 0;

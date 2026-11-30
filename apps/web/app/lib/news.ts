@@ -18,6 +18,8 @@ export interface NewsSummary {
   severity: string;
   source_name: string;
   published_at: string;
+  /** PHASE 17.05 — catalogued entity links; 0 ⇒ thin RSS filler (noindex). */
+  catalogued_entities?: number;
 }
 
 export interface NewsMention {

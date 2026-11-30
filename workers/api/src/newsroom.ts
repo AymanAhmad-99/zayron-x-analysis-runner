@@ -19,6 +19,8 @@ export interface NewsSummaryRow {
   severity: string;
   source_name: string;
   published_at: string;
+  /** PHASE 17.05 — catalogued CVE/actor/malware/campaign/advisory links (index). */
+  catalogued_entities?: number;
 }
 
 export interface NewsMentionRow {
@@ -168,7 +170,11 @@ export async function loadNewsIndex(
   const total = Number(countRows[0]?.n ?? 0);
   const items = await all<NewsSummaryRow>(
     db,
-    `SELECT n.slug, n.title, n.verdict, n.summary, n.category, n.severity, n.source_name, n.published_at
+    `SELECT n.slug, n.title, n.verdict, n.summary, n.category, n.severity, n.source_name, n.published_at,
+            (SELECT COUNT(*) FROM entity_mentions m
+              WHERE m.news_id = n.id AND m.in_catalog = 1
+                AND m.entity_type IN ('cve', 'actor', 'malware_family', 'campaign', 'malware_advisory')
+            ) AS catalogued_entities
        FROM news_articles n
       WHERE ${clause}
       ORDER BY n.published_at DESC

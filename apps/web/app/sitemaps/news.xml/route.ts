@@ -20,6 +20,9 @@ export async function GET(request?: Request): Promise<Response> {
     }
     const site = getSiteUrl();
     const entries = (result.data?.items ?? [])
+      // PHASE 17.05 — thin RSS filler that links to no catalogued CVE, actor or
+      // malware family is noindex, and therefore must not be advertised here.
+      .filter((item) => (item.catalogued_entities ?? 0) > 0)
       .filter((item) => isNewsSitemapFresh(item.published_at))
       .map((item) => ({
         loc: `${site}/news/${item.slug}`,

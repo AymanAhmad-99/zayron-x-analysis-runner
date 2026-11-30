@@ -596,9 +596,11 @@ describe("Wave 4C — ingest cron throttle", () => {
     // The heavy NVD/KEV/EPSS pulse is gated inside the handler to the original
     // 4-hourly `:00` ticks (`isAuthoritativePulseTick`), so the extra `:20`/`:40`
     // ticks cost no ingest subrequests.
-    expect(production).toMatch(/^crons = \["0,20,40 \* \* \* \*"\]$/m);
+    // PHASE 17.05 — plus the dedicated `:50` strategic-analyst invocation, whose
+    // handler returns before any feed fetch so its subrequest budget is AI-only.
+    expect(production).toContain('crons = ["0,20,40 * * * *", "50 */2 * * *"]');
     expect(production).not.toMatch(/^crons = \[.*\*\/10.*\]$/m);
-    // Exactly one trigger: the Free plan allows five and the wire needs none extra.
+    // Two triggers: the Free plan allows five and every other pass is gated.
     expect(production.match(/^crons = \[/gm)?.length).toBe(1);
     expect(ingest).toContain("Free-Tier Survival Mode (every 4h)");
     // 6 runs/day instead of 144.

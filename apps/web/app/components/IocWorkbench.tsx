@@ -122,8 +122,19 @@ export function buildIocTelemetry(data: IocStats | null) {
     },
     {
       label: "CLOUDFLARE RADAR",
-      value: data?.latest_radar_pulse?.pulse_date ? String(data.latest_radar_pulse.pulse_date) : "PENDING",
-      note: data?.latest_radar_pulse ? "daily pulse stored" : "token not yet on ingest",
+      // PHASE 17.05 — never render "PENDING — token not yet on ingest" when the
+      // only problem is a missing field: show the real stored pulse, and an
+      // honest "NO PULSE" (not a token claim) when there genuinely is none.
+      value: data?.latest_radar_pulse?.pulse_date
+        ? String(data.latest_radar_pulse.pulse_date)
+        : data
+          ? "NO PULSE"
+          : "—",
+      note: data?.latest_radar_pulse
+        ? "daily pulse stored"
+        : data
+          ? "no stored Radar pulse"
+          : "telemetry loading",
     },
   ];
 }

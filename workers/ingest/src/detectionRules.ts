@@ -85,17 +85,43 @@ export function treeEntries(payload: unknown): TreeEntry[] {
   return Array.isArray(tree) ? (tree as TreeEntry[]) : [];
 }
 
+export interface NucleiSelectionOptions {
+  max?: number;
+  minYear?: number;
+  /** CVEs already held in D1 — the catalog we actually serve. */
+  catalogCves?: Iterable<string>;
+  /** Catalog CVEs CISA lists as exploited in the wild. */
+  kevCves?: Iterable<string>;
+}
+
+/** `CVE-2021-44228` → 2021; anything else → 0. */
+function cveYear(cve: string): number {
+  const year = Number(String(cve).slice(4, 8));
+  return Number.isFinite(year) ? year : 0;
+}
+
 /**
  * Nuclei CVE templates live at `http/cves/<year>/CVE-<year>-<id>.yaml`.
  * Only paths that name a real CVE become rows.
+ *
+ * PHASE 17.05 — RELEVANCE FIRST. The old cap truncated the upstream tree in
+ * path/alphabetical order, so 2021+2022 consumed 1,121 of 1,200 slots and 2026
+ * kept 7 rules for the whole live catalog. Selection is now ordered by what the
+ * D1 catalog can actually use:
+ *   1. CVE present in `vulnerabilities` AND CISA KEV (highest operational value)
+ *   2. CVE present in `vulnerabilities`
+ *   3. everything else, newest year first (2026 → 2025 → …)
+ * Within a tier, the newest year wins and the CVE id breaks ties deterministically.
  */
 export function parseNucleiCveTemplates(
   entries: TreeEntry[],
-  options: { max?: number; minYear?: number } = {},
+  options: NucleiSelectionOptions = {},
 ): DetectionRuleWrite[] {
   const max = options.max ?? MAX_NUCLEI_RULES;
   const minYear = options.minYear ?? 2021;
-  const out: DetectionRuleWrite[] = [];
+  const kev = new Set(Array.from(options.kevCves ?? []).map((id) => String(id).trim().toUpperCase()));
+  const catalog = new Set(Array.from(options.catalogCves ?? []).map((id) => String(id).trim().toUpperCase()));
+  const candidates: Array<{ rule: DetectionRuleWrite; tier: number; year: number }> = [];
   const seen = new Set<string>();
 
   for (const entry of entries) {
@@ -105,26 +131,35 @@ export function parseNucleiCveTemplates(
     const match = /(CVE-\d{4}-\d{4,})\.ya?ml$/i.exec(path);
     if (!match) continue;
     const cve = match[1].toUpperCase();
-    const year = Number(cve.slice(4, 8));
-    if (Number.isFinite(year) && year < minYear) continue;
+    const year = cveYear(cve);
+    if (year > 0 && year < minYear) continue;
     if (seen.has(cve)) continue;
     seen.add(cve);
     const ruleId = path.split('/').pop()!.replace(/\.ya?ml$/i, '');
-    out.push({
-      id: `nuclei:${path}`,
-      source: 'nuclei',
-      rule_id: ruleId,
-      kind: 'cve',
-      match_key: cve,
-      name: `${ruleId} (Nuclei template)`,
-      path,
-      severity: null,
-      repo: NUCLEI_REPO,
-      url: `https://github.com/${NUCLEI_REPO}/blob/main/${path}`,
+    candidates.push({
+      tier: kev.has(cve) ? 0 : catalog.has(cve) ? 1 : 2,
+      year,
+      rule: {
+        id: `nuclei:${path}`,
+        source: 'nuclei',
+        rule_id: ruleId,
+        kind: 'cve',
+        match_key: cve,
+        name: `${ruleId} (Nuclei template)`,
+        path,
+        severity: null,
+        repo: NUCLEI_REPO,
+        url: `https://github.com/${NUCLEI_REPO}/blob/main/${path}`,
+      },
     });
-    if (out.length >= max) break;
   }
-  return out;
+
+  candidates.sort((a, b) =>
+    a.tier - b.tier
+    || b.year - a.year
+    || a.rule.match_key.localeCompare(b.rule.match_key),
+  );
+  return candidates.slice(0, Math.max(0, max)).map((candidate) => candidate.rule);
 }
 
 /** Which canonical family (if any) a Sigma filename mentions. */
@@ -225,6 +260,21 @@ export async function syncDetectionRules(
   const rules: DetectionRuleWrite[] = [];
   let subrequests = 0;
 
+  // PHASE 17.05 — the catalog the templates are matched against. One read, no
+  // per-template query; a missing column/table simply means no prioritisation.
+  let catalogCves: string[] = [];
+  let kevCves: string[] = [];
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT cve_id, is_exploited_in_wild FROM vulnerabilities LIMIT 20000`,
+    ).all<{ cve_id: string; is_exploited_in_wild: number | null }>();
+    const results = (rows as { results?: Array<{ cve_id: string; is_exploited_in_wild: number | null }> }).results ?? [];
+    catalogCves = results.map((row) => String(row.cve_id || '').toUpperCase()).filter(Boolean);
+    kevCves = results.filter((row) => Number(row.is_exploited_in_wild) === 1).map((row) => String(row.cve_id || '').toUpperCase());
+  } catch {
+    // Prioritisation is an optimisation; unprioritised selection still works.
+  }
+
   for (const [label, url, parse] of [
     ['nuclei', NUCLEI_TREE, parseNucleiCveTemplates],
     ['sigma', SIGMA_TREE, parseSigmaFamilyRules],
@@ -241,7 +291,10 @@ export async function syncDetectionRules(
       });
       if (!response.ok) continue;
       const entries = treeEntries(await response.json());
-      rules.push(...(parse as (e: TreeEntry[]) => DetectionRuleWrite[])(entries));
+      const parsed = label === 'nuclei'
+        ? parseNucleiCveTemplates(entries, { catalogCves, kevCves })
+        : parseSigmaFamilyRules(entries);
+      rules.push(...parsed);
     } catch {
       // One repository failing must not lose the other's results.
       continue;

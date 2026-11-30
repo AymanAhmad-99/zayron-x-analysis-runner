@@ -32,6 +32,8 @@ export interface PulseEnv {
   ENVIRONMENT?: string;
   INDEXNOW_KEY?: string;
   STRATEGIC_ANALYST?: { analyze(input: { limit?: number }): Promise<StrategicSummary> };
+  /** PHASE 17.05 — bounded missing-CVSS fan-out for newly ingested rows. */
+  VULN_ENRICH_QUEUE?: { send(message: { cve_id: string }): Promise<void> };
   [key: string]: unknown;
 }
 
@@ -111,12 +113,42 @@ export async function runAuthoritativePulse(
   }
 
   try {
-    summary.strategic = await runStrategicPass(env, {
-      limit: options.strategicLimit,
-      fetchFn: options.fetchFn,
-    });
+    // PHASE 17.05 — the strategic engine now owns its own `:50` invocation.
+    // Running it here as well was the proven cause of `Too many subrequests by
+    // single Worker invocation` (feed fetches had already spent the budget). It
+    // runs here ONLY when an operator explicitly asks for it.
+    if (typeof options.strategicLimit === 'number' && options.strategicLimit > 0) {
+      summary.strategic = await runStrategicPass(env, {
+        limit: options.strategicLimit,
+        fetchFn: options.fetchFn,
+      });
+    }
   } catch (error) {
     summary.errors.push(`STRATEGIC_FAILED:${String((error as Error)?.message || error).slice(0, 160)}`);
+  }
+
+  // PHASE 17.05 — enqueue newly ingested rows that still lack a CVSS score or a
+  // CWE onto the bounded enrichment queue, so page-1 price rows stop rendering
+  // `Pending CVSS` forever. Bounded (10) and never fatal.
+  if (env.VULN_ENRICH_QUEUE && summary.cves.length > 0) {
+    try {
+      const placeholders = summary.cves.map(() => '?').join(',');
+      const rows = await env.DB.prepare(
+        `SELECT cve_id FROM vulnerabilities
+          WHERE cve_id IN (${placeholders})
+            AND (cvss_score IS NULL OR COALESCE(TRIM(cwe_ids_json), '', '[]') IN ('', '[]'))
+          LIMIT 10`,
+      ).bind(...summary.cves).all();
+      const targets = (((rows as { results?: Array<{ cve_id?: string }> }).results) ?? [])
+        .map((row) => String(row.cve_id || ''))
+        .filter(Boolean);
+      for (const cveId of targets) await env.VULN_ENRICH_QUEUE.send({ cve_id: cveId });
+      if (targets.length > 0) {
+        console.log(JSON.stringify({ type: 'VULN_ENRICH_ENQUEUED', count: targets.length }));
+      }
+    } catch (error) {
+      summary.errors.push(`ENRICH_ENQUEUE_FAILED:${String((error as Error)?.message || error).slice(0, 160)}`);
+    }
   }
 
   if (env.INDEXNOW_KEY && summary.cves.length > 0) {

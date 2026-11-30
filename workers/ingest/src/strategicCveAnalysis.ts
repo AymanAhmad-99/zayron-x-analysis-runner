@@ -24,6 +24,22 @@ export {
 } from '../../../packages/intelligence/src/vulnerability/strategicRunner';
 export type { StrategicEnv, StrategicSummary } from '../../../packages/intelligence/src/vulnerability/strategicRunner';
 
+/**
+ * PHASE 17.05 — dedicated strategic-analyst invocation.
+ *
+ * The brief engine used to run at the tail of the NVD/KEV/EPSS pulse, whose
+ * feed fetches had already consumed the invocation's subrequest budget: 750
+ * consecutive `Too many subrequests by single Worker invocation` failures. The
+ * analyst now owns the `:50` tick (see the ingest cron), so its invocation makes
+ * NOTHING but a bounded batch of AI calls.
+ */
+export const STRATEGIC_ISOLATED_BATCH = 5;
+
+/** `:50` of every second hour — used by no other pass. */
+export function isStrategicAnalystSlot(when: Date = new Date()): boolean {
+  return when.getUTCMinutes() === 50 && when.getUTCHours() % 2 === 0;
+}
+
 export interface StrategicDispatcherEnv extends StrategicEnv {
   /** Preview-only internal RPC into the API worker's strategic engine. */
   STRATEGIC_ANALYST?: { analyze(input: { limit?: number; cveIds?: string[] }): Promise<StrategicSummary> };
