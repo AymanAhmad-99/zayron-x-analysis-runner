@@ -10,16 +10,31 @@ export const revalidate = 300;
 
 const PAGE_SIZE = 25;
 
+type SortMode = "latest" | "updated" | "triage";
+
 type Props = {
-  searchParams?: Promise<{ page?: string; severity?: string; q?: string }>;
+  searchParams?: Promise<{ page?: string; severity?: string; q?: string; sort?: string; kev?: string; has_poc?: string }>;
 };
 
-const loadVulnerabilitiesPage = cache((limit: number, offset: number, severity: string, q: string) =>
+const SORT_MODES: readonly SortMode[] = ["latest", "updated", "triage"];
+
+/** PHASE 0.2 — unknown sort tokens fall back to the `latest` product default. */
+function parseSort(raw?: string): SortMode {
+  const token = (raw ?? "").trim().toLowerCase();
+  return (SORT_MODES as readonly string[]).includes(token) ? (token as SortMode) : "latest";
+}
+
+const isTrue = (raw?: string) => (raw ?? "").trim().toLowerCase() === "true";
+
+const loadVulnerabilitiesPage = cache((limit: number, offset: number, severity: string, q: string, sort: SortMode, kev: boolean, hasPoc: boolean) =>
   getVulnerabilities({
     limit,
     offset,
     severity: severity || undefined,
     q: q || undefined,
+    sort,
+    kev: kev || undefined,
+    hasPoc: hasPoc || undefined,
   }),
 );
 
@@ -39,6 +54,9 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
   const page = parseStrictPage(params.page);
   const severity = (params.severity ?? "").trim().toUpperCase();
   const query = (params.q ?? "").trim();
+  const sort = parseSort(params.sort);
+  const kev = isTrue(params.kev);
+  const hasPoc = isTrue(params.has_poc);
 
   if (page === null) {
     return {
@@ -47,8 +65,8 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
     };
   }
 
-  const filtered = Boolean(severity || query);
-  const initial = await loadVulnerabilitiesPage(PAGE_SIZE, (page - 1) * PAGE_SIZE, severity, query);
+  const filtered = Boolean(severity || query || kev || hasPoc || sort !== "latest");
+  const initial = await loadVulnerabilitiesPage(PAGE_SIZE, (page - 1) * PAGE_SIZE, severity, query, sort, kev, hasPoc);
   const total = initial.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (initial.state !== "error" && page > totalPages) {
@@ -88,9 +106,12 @@ export default async function VulnerabilitiesPage({ searchParams }: Props) {
 
   const severity = (params.severity ?? "").trim().toUpperCase();
   const query = (params.q ?? "").trim();
+  const sort = parseSort(params.sort);
+  const kev = isTrue(params.kev);
+  const hasPoc = isTrue(params.has_poc);
   const offset = (page - 1) * PAGE_SIZE;
 
-  const initial = await loadVulnerabilitiesPage(PAGE_SIZE, offset, severity, query);
+  const initial = await loadVulnerabilitiesPage(PAGE_SIZE, offset, severity, query, sort, kev, hasPoc);
   if (initial.state === "error") {
     throw new Error("Vulnerability catalog temporarily unavailable");
   }
@@ -100,8 +121,9 @@ export default async function VulnerabilitiesPage({ searchParams }: Props) {
   if (page > totalPages) notFound();
   const site = getSiteUrl();
   const canonicalPath = pageUrl(page);
-  const hasPrev = page > 1 && !severity && !query;
-  const hasNext = offset + PAGE_SIZE < total && !severity && !query;
+  const filteredView = Boolean(severity || query || kev || hasPoc || sort !== "latest");
+  const hasPrev = page > 1 && !filteredView;
+  const hasNext = offset + PAGE_SIZE < total && !filteredView;
 
   const jsonLd = buildLinkedJsonLdGraph({
     siteUrl: site,
@@ -133,6 +155,9 @@ export default async function VulnerabilitiesPage({ searchParams }: Props) {
         initialPage={page}
         initialSeverity={severity}
         initialQuery={query}
+        initialSort={sort}
+        initialKev={kev}
+        initialHasPoc={hasPoc}
       />
     </>
   );

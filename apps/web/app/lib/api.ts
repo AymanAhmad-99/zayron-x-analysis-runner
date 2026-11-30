@@ -38,6 +38,9 @@ export interface VulnerabilityRecord {
   completeness_confidence?: number;
   unknowns?: string[];
   category?: string;
+  /** PHASE 0.2 — the two numeric risk facts the catalog table renders. */
+  cvss_score?: number;
+  epss_score?: number;
   confidence?: number | Record<string, unknown>;
   status?: string;
   source_title?: string;
@@ -817,19 +820,28 @@ export async function getIntelligence(params: { limit?: number; cursor?: string 
   } catch { return { state: "error", data: null, error: "Intelligence API is unavailable" }; }
 }
 
-export async function getVulnerabilities(params: { limit?: number; offset?: number; severity?: string; q?: string; indexTier?: 1 | 2 } = {}): Promise<ApiResult<VulnerabilityList>> {
+export async function getVulnerabilities(params: { limit?: number; offset?: number; severity?: string; q?: string; indexTier?: 1 | 2; sort?: "latest" | "updated" | "triage"; kev?: boolean; hasPoc?: boolean } = {}): Promise<ApiResult<VulnerabilityList>> {
   const limit = params.limit ?? 25;
   const offset = params.offset ?? 0;
   const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (params.severity) query.set("severity", params.severity);
   if (params.q) query.set("q", params.q);
   if (params.indexTier) query.set("index_tier", String(params.indexTier));
+  // PHASE 0.2 — explicit sort modes and one-click triage filters.
+  if (params.sort) query.set("sort", params.sort);
+  if (params.kev) query.set("kev", "true");
+  if (params.hasPoc) query.set("has_poc", "true");
 
   try {
     const response = await apiFetch(`${getApiBaseUrl()}/vulnerabilities?${query}`, PUBLIC_READ_INIT);
     if (!response.ok) return { state: "error", data: null, error: `API returned HTTP ${response.status}` };
     const payload = await response.json() as { data?: Record<string, unknown>[]; meta?: { total?: number; limit?: number; offset?: number } };
     const rawItems = Array.isArray(payload.data) ? payload.data : [];
+    const numeric = (value: unknown): number | undefined => {
+      if (value === null || value === undefined || value === "") return undefined;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
     const items: VulnerabilityRecord[] = rawItems.map((r) => {
         const cveId = (r.cve_id as string) || (r.id as string) || "";
         // PHASE 16B — one canonical DTO at the read boundary. Zero extra D1
@@ -853,6 +865,8 @@ export async function getVulnerabilities(params: { limit?: number; offset?: numb
         completeness_confidence: classification.completeness_confidence,
         unknowns: classification.unknowns,
         category: classification.threat_category,
+        cvss_score: numeric(r.cvss_score),
+        epss_score: numeric(r.epss_score),
         // Wave 4B — no client-side confidence synthesis. The API either returned a
         // confidence or it did not; a derived score is fabricated authority.
         confidence: typeof r.confidence === "number" ? r.confidence : undefined,

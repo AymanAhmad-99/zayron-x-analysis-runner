@@ -172,15 +172,12 @@ import {
 import { backfillCandidateSelectionSql } from './vulnerabilityPriority';
 import { defaultEdgeCache } from './edgeCache';
 import {
-  decodeVulnerabilityCursor,
-  encodeVulnerabilityCursor,
   readCachedVulnerabilityCount,
-  VULNERABILITY_KEYSET_ORDER_BY,
+  resolveVulnerabilitySortMode,
   VULNERABILITY_LIST_COLUMNS,
-  VULNERABILITY_LIST_ORDER_BY,
   VULNERABILITY_LIST_WHERE,
   vulnerabilityCountCacheRequest,
-  vulnerabilityKeysetPredicate,
+  vulnerabilityListOrderBy,
   writeCachedVulnerabilityCount,
 } from './vulnerabilityRead';
 import { createD1ProviderStatePort } from './aiProviderState';
@@ -6210,6 +6207,12 @@ const worker = {
         const offset = Number(url.searchParams.get('offset')) || 0;
         const severity = url.searchParams.get('severity');
         const q = url.searchParams.get('q');
+        // PHASE 0.2 — `latest` (newest publication first) is the default view;
+        // `updated` follows re-enrichment and `triage` is exploitation-first.
+        const sortMode = resolveVulnerabilitySortMode(url.searchParams.get('sort'));
+        const listOrderBy = vulnerabilityListOrderBy(sortMode);
+        const hasPocParam = (url.searchParams.get('has_poc') || '').trim().toLowerCase();
+        const hasPocOnly = hasPocParam === 'true' || hasPocParam === '1';
 
         // v1 filters. `priority` is documented as P0..P3 and is derived from the
         // stored severity grade because the table does not carry a priority
@@ -6280,6 +6283,10 @@ const worker = {
           query += ` AND is_exploited_in_wild = 1`;
           countQuery += ` AND is_exploited_in_wild = 1`;
         }
+        if (hasPocOnly) {
+          query += ` AND has_poc = 1`;
+          countQuery += ` AND has_poc = 1`;
+        }
         // PHASE 16D — strict SEO tier filter (the RSS feed and the golden
         // benchmark only ever want Tier-1 dossiers).
         if ((url.searchParams.get('index_tier') || '').trim() === '1') {
@@ -6310,22 +6317,19 @@ const worker = {
           countParams.push(cveLike, like, like);
         }
 
-        // PHASE 16C — the page reads the covering index in order: no correlated
-        // EXISTS, no CASE sort, no `SELECT *`, and (for offset paging) one extra
-        // row instead of a per-request COUNT(*).
-        const cursor = decodeVulnerabilityCursor(url.searchParams.get('cursor'));
+        // PHASE 16C — no correlated EXISTS, no `SELECT *`, and (for offset
+        // paging) one extra row instead of a per-request COUNT(*).
+        // PHASE 0.2 — the ORDER BY is the explicit sort mode. A legacy keyset
+        // cursor is not honoured: its ordering no longer matches any public
+        // sort, and silently paging a different order would skip records.
         const pageParams: any[] = [...params];
         let pageSql: string;
         if (q) {
-          // Search keeps relevance-by-recency; a search is never cursor-paged.
+          // Search keeps relevance-by-recency.
           pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
           pageParams.push(limit + 1, offset);
-        } else if (cursor) {
-          const keyset = vulnerabilityKeysetPredicate(cursor);
-          pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} AND ${keyset.sql} ORDER BY ${VULNERABILITY_KEYSET_ORDER_BY} LIMIT ?`;
-          pageParams.push(...keyset.params, limit + 1);
         } else {
-          pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} ORDER BY ${VULNERABILITY_LIST_ORDER_BY} LIMIT ? OFFSET ?`;
+          pageSql = `SELECT ${VULNERABILITY_LIST_COLUMNS} FROM vulnerabilities WHERE ${query} ORDER BY ${listOrderBy} LIMIT ? OFFSET ?`;
           pageParams.push(limit + 1, offset);
         }
 
@@ -6353,9 +6357,8 @@ const worker = {
             total = Number.isFinite(counted) ? counted : rows.length;
             ctx.waitUntil(writeCachedVulnerabilityCount(countCache, countCacheKey, total));
           }
-          const nextCursor = hasMore && rows.length > 0
-            ? encodeVulnerabilityCursor(rows[rows.length - 1])
-            : null;
+          // PHASE 0.2 — explicit sorts are offset-paged; no stale-order cursor.
+          const nextCursor = null;
           // PHASE 16B — ONE canonical DTO so REST consumers and web SSR agree.
           const data = rows.map((row) => applyVulnerabilityDto(row));
           return withApiKeyHeaders(
@@ -6363,7 +6366,7 @@ const worker = {
             // revalidation storm can never turn into a D1 read storm.
             jsonResponse({
               data,
-              meta: { total, limit, offset, has_more: hasMore, next_cursor: nextCursor },
+              meta: { total, limit, offset, has_more: hasMore, next_cursor: nextCursor, sort: sortMode },
             }, 200, 300, 14400),
             developerContext,
           );

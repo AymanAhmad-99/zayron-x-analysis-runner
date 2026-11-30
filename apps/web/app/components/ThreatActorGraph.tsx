@@ -177,8 +177,7 @@ export function ThreatActorGraph({ initial }: { initial?: GraphResult<ThreatActo
         </div>
       ) : visible.length > 0 ? (
         <div className="vulnerability-table-wrap">
-          <table className="vulnerability-table">
-            <caption className="sr-only">MITRE ATT&amp;CK threat actor catalog with live correlation</caption>
+          <table className="vulnerability-table" aria-label="MITRE ATT&amp;CK threat actor catalog with live correlation">
             <thead>
               <tr>
                 <th scope="col">GROUP</th>

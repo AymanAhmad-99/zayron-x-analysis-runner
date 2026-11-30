@@ -322,8 +322,7 @@ export function IocWorkbench({ initialQuery = "" }: { initialQuery?: string }) {
 
         {rowsState === "ready" && rows.length > 0 ? (
           <div className="vulnerability-table-wrap">
-            <table className="vulnerability-table">
-              <caption className="sr-only">Defanged live indicators</caption>
+            <table className="vulnerability-table" aria-label="Defanged live indicators">
               <thead>
                 <tr>
                   <th scope="col">INDICATOR (DEFANGED)</th>

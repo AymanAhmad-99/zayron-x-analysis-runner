@@ -124,8 +124,7 @@ export function CampaignGraph({ initial }: { initial?: GraphResult<CampaignIndex
         </div>
       ) : visible.length > 0 ? (
         <div className="vulnerability-table-wrap">
-          <table className="vulnerability-table">
-            <caption className="sr-only">MITRE ATT&amp;CK campaigns</caption>
+          <table className="vulnerability-table" aria-label="MITRE ATT&amp;CK campaigns">
             <thead>
               <tr>
                 <th scope="col">CAMPAIGN</th>
