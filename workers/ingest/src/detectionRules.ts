@@ -229,6 +229,9 @@ export interface DetectionSyncResult {
   nuclei: number;
   sigma: number;
   written: number;
+  pruned?: number;
+  catalogMatched?: number;
+  fetchErrors?: string[];
 }
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -250,14 +253,33 @@ export async function syncDetectionRules(
     ).first<{ last_at: string | null }>();
     const lastAt = last?.last_at ? Date.parse(last.last_at.endsWith('Z') ? last.last_at : `${last.last_at.replace(' ', 'T')}Z`) : NaN;
     if (!options.force && Number.isFinite(lastAt) && now - lastAt < SYNC_TTL_MS) {
-      return { status: 'SKIPPED', reason: 'FRESH_CACHE', subrequests: 0, nuclei: 0, sigma: 0, written: 0 };
+      // PHASE 17.07 — self-heal once when an older sync populated detection_rules
+      // primarily with un-cataloged legacy CVEs (< 50 catalog matches).
+      let staleUncataloged = false;
+      try {
+        const health = await env.DB.prepare(
+          `SELECT COUNT(*) AS total_nuclei,
+                  SUM(CASE WHEN EXISTS (SELECT 1 FROM vulnerabilities v WHERE v.cve_id = d.match_key) THEN 1 ELSE 0 END) AS matched_nuclei
+             FROM detection_rules d
+            WHERE d.source = 'nuclei' AND d.kind = 'cve'`,
+        ).first<{ total_nuclei: number | null; matched_nuclei: number | null }>();
+        const totalNuclei = Number(health?.total_nuclei ?? 0);
+        const matchedNuclei = Number(health?.matched_nuclei ?? 0);
+        if (totalNuclei > 0 && matchedNuclei < Math.min(totalNuclei, 50)) {
+          staleUncataloged = true;
+        }
+      } catch {
+        // Ignore if minimal schema lacks vulnerabilities table; preserve TTL skip.
+      }
+      if (!staleUncataloged) {
+        return { status: 'SKIPPED', reason: 'FRESH_CACHE', subrequests: 0, nuclei: 0, sigma: 0, written: 0 };
+      }
     }
   } catch {
     // A missing table (migration not applied yet) is not a reason to fail the
     // whole IOC pass; the sync below will report the real error.
   }
 
-  const rules: DetectionRuleWrite[] = [];
   let subrequests = 0;
 
   // PHASE 17.05 — the catalog the templates are matched against. One read, no
@@ -275,9 +297,13 @@ export async function syncDetectionRules(
     // Prioritisation is an optimisation; unprioritised selection still works.
   }
 
-  for (const [label, url, parse] of [
-    ['nuclei', NUCLEI_TREE, parseNucleiCveTemplates],
-    ['sigma', SIGMA_TREE, parseSigmaFamilyRules],
+  let nucleiParsed: DetectionRuleWrite[] | null = null;
+  let sigmaParsed: DetectionRuleWrite[] | null = null;
+  const fetchErrors: string[] = [];
+
+  for (const [label, url] of [
+    ['nuclei', NUCLEI_TREE],
+    ['sigma', SIGMA_TREE],
   ] as const) {
     if (budget && !budget.spend()) break;
     subrequests += 1;
@@ -289,20 +315,89 @@ export async function syncDetectionRules(
           'x-github-api-version': '2022-11-28',
         },
       });
-      if (!response.ok) continue;
+      if (!response.ok) {
+        const errCode = `${label}:HTTP_${response.status}`;
+        fetchErrors.push(errCode);
+        console.warn(JSON.stringify({
+          type: 'DETECTION_SYNC_HTTP_ERROR',
+          source: label,
+          status: response.status,
+          rate_limit_remaining: response.headers.get('x-ratelimit-remaining'),
+        }));
+        continue;
+      }
       const entries = treeEntries(await response.json());
-      const parsed = label === 'nuclei'
-        ? parseNucleiCveTemplates(entries, { catalogCves, kevCves })
-        : parseSigmaFamilyRules(entries);
-      rules.push(...parsed);
-    } catch {
-      // One repository failing must not lose the other's results.
+      if (label === 'nuclei') {
+        nucleiParsed = parseNucleiCveTemplates(entries, { catalogCves, kevCves });
+      } else {
+        sigmaParsed = parseSigmaFamilyRules(entries);
+      }
+    } catch (error) {
+      // One repository failing must not lose or prune the other's results.
+      fetchErrors.push(`${label}:FETCH_ERROR:${String((error as Error)?.message || error).slice(0, 80)}`);
       continue;
     }
   }
 
+  const rules: DetectionRuleWrite[] = [
+    ...(nucleiParsed ?? []),
+    ...(sigmaParsed ?? []),
+  ];
+
   if (rules.length === 0) {
-    return { status: 'FAILED', reason: 'NO_RULES_PARSED', subrequests, nuclei: 0, sigma: 0, written: 0 };
+    return {
+      status: 'FAILED',
+      reason: fetchErrors.length > 0 ? fetchErrors.join(';') : 'NO_RULES_PARSED',
+      subrequests,
+      nuclei: 0,
+      sigma: 0,
+      written: 0,
+      pruned: 0,
+      catalogMatched: 0,
+      fetchErrors,
+    };
+  }
+
+  // PHASE 17.07 — Fail-closed pruning per successfully parsed source:
+  // remove stale rows no longer in the top catalog-prioritised selection
+  // (e.g. old 2021/2022 non-catalog templates) while never pruning a source whose
+  // upstream fetch failed or parsed 0 rules.
+  const affectedCves = new Set<string>(
+    rules.filter((rule) => rule.kind === 'cve').map((rule) => rule.match_key.toUpperCase()),
+  );
+  let pruned = 0;
+  for (const [source, parsed] of [
+    ['nuclei', nucleiParsed],
+    ['sigma', sigmaParsed],
+  ] as const) {
+    if (!parsed || parsed.length === 0) continue;
+    try {
+      const existing = await env.DB.prepare(
+        `SELECT id, kind, match_key FROM detection_rules WHERE source = ?`,
+      ).bind(source).all<{ id: string; kind: string; match_key: string }>();
+      const existingRows = (existing as { results?: Array<{ id: string; kind: string; match_key: string }> }).results ?? [];
+      const keepIds = new Set(parsed.map((r) => r.id));
+      const stale = existingRows.filter((row) => !keepIds.has(row.id));
+      if (stale.length > 0) {
+        for (const row of stale) {
+          if (row.kind === 'cve' && row.match_key) {
+            affectedCves.add(String(row.match_key).toUpperCase());
+          }
+        }
+        const deleteStmts = chunk(stale.map((r) => r.id), 50).map((idBatch) => {
+          const placeholders = idBatch.map(() => '?').join(', ');
+          return env.DB.prepare(
+            `DELETE FROM detection_rules WHERE id IN (${placeholders})`,
+          ).bind(...idBatch);
+        });
+        for (const stmtBatch of chunk(deleteStmts, 25)) {
+          await env.DB.batch(stmtBatch);
+        }
+        pruned += stale.length;
+      }
+    } catch {
+      // Minimal test mocks that only handle upserts stay unaffected.
+    }
   }
 
   const statements = rules.map((rule) =>
@@ -337,18 +432,34 @@ export async function syncDetectionRules(
     written += batch.length;
   }
 
-  // PHASE 16C — maintain `has_detection_rule`/`index_tier` for the CVE rules
-  // that just landed, so the public list is a pure index read.
-  await refreshVulnFlags(
-    env.DB,
-    rules.filter((rule) => rule.kind === 'cve').map((rule) => rule.match_key),
-  );
+  // PHASE 16C + 17.07 — maintain `has_detection_rule` / `index_tier` for ALL
+  // matched AND pruned CVE rows (not truncated at default 200).
+  await refreshVulnFlags(env.DB, affectedCves, Math.max(affectedCves.size, 200));
+
+  const catalogSet = new Set(catalogCves);
+  const nucleiCount = (nucleiParsed ?? []).length;
+  const sigmaCount = (sigmaParsed ?? []).length;
+  const catalogMatched = (nucleiParsed ?? []).filter((r) => catalogSet.has(r.match_key.toUpperCase())).length;
+
+  console.log(JSON.stringify({
+    type: 'DETECTION_SYNC_COMPLETE',
+    subrequests,
+    nuclei: nucleiCount,
+    sigma: sigmaCount,
+    written,
+    pruned,
+    catalogMatched,
+    fetchErrors,
+  }));
 
   return {
     status: 'OK',
     subrequests,
-    nuclei: rules.filter((r) => r.source === 'nuclei').length,
-    sigma: rules.filter((r) => r.source === 'sigma').length,
+    nuclei: nucleiCount,
+    sigma: sigmaCount,
     written,
+    pruned,
+    catalogMatched,
+    ...(fetchErrors.length > 0 ? { fetchErrors } : {}),
   };
 }

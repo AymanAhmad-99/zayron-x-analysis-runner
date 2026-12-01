@@ -49,7 +49,9 @@ function buildDb() {
       status TEXT NOT NULL,
       created_at TEXT NOT NULL,
       prompt_version TEXT,
-      error_code TEXT
+      error_code TEXT,
+      input_hash TEXT,
+      retrieved_event_ids TEXT
     );
     CREATE TABLE vulnerabilities (
       id TEXT PRIMARY KEY,

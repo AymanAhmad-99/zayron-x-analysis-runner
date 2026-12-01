@@ -178,6 +178,9 @@ const SUITES = [
   // projection, keyset pagination, unified edge cache key and SSR cache policy.
   'tests/unit/phase16c_d1_read_rescue_cache.test.ts',
   'tests/unit/phase16d_observability_seo_benchmark.test.ts',
+  'tests/unit/phase17_05_analytical_repairs.test.tsx',
+  'tests/unit/phase17_06_isolated_ai_cron.test.ts',
+  'tests/unit/phase17_07_ai_cooldown_and_nuclei_sync.test.ts',
 ];
 // Explicitly NOT in the gate (network/live-endpoint class, Phase 12.26 baseline):
 // corpus_pipeline_integrity, corpus_scale_test, deployment_guard,

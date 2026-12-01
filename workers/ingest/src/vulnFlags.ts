@@ -149,13 +149,21 @@ export async function refreshVulnFlags(
   }
   if (unique.length === 0) return 0;
   try {
-    await db.batch(
-      unique.flatMap((cve) => [
-        db.prepare(VULN_EVIDENCE_FLAGS_SQL).bind(cve),
-        db.prepare(VULN_INDEX_TIER_UPDATE_SQL).bind(cve),
-      ]),
-    );
-    return unique.length;
+    // PHASE 17.07 — chunk into slices of 25 CVEs (50 statements/batch) so callers
+    // syncing up to 1,200+ detection rules never overflow D1 batch limits.
+    const chunkSize = 25;
+    let updated = 0;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const slice = unique.slice(i, i + chunkSize);
+      await db.batch(
+        slice.flatMap((cve) => [
+          db.prepare(VULN_EVIDENCE_FLAGS_SQL).bind(cve),
+          db.prepare(VULN_INDEX_TIER_UPDATE_SQL).bind(cve),
+        ]),
+      );
+      updated += slice.length;
+    }
+    return updated;
   } catch {
     return 0;
   }
